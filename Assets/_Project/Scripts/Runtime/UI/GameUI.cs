@@ -19,6 +19,12 @@ namespace IronCaravan.Runtime
         private UIScreenStack _stack;
         private AudioSource _audio;
         private RectTransform _root;
+        private MapPanel _map;
+        private YardPanel _yard;
+        private CanyonPanel _canyon;
+        private Button _canyonButton;
+        private Text _switchText;
+        private int _shownSwitch = -99;
         private GameObject _menu, _howTo, _board, _gameRoot, _market, _pause, _over, _hud;
         private Image _flash;
         private float _flashAlpha;
@@ -29,6 +35,19 @@ namespace IronCaravan.Runtime
         private readonly Text[] _ticker = new Text[3];
         private readonly string[] _tickerLines = new string[3];
         private readonly float[] _tickerAge = new float[3];
+        // Every text that changes while driving, made once: the HUD only picks one, it never builds a string.
+        private readonly string[] _speedTexts = new string[161];
+        private readonly string[] _meterTexts = new string[501];
+        private readonly string[] _clockTexts = new string[3601];
+        private bool _shownDocked;
+        private RectTransform _needle;
+        private Text _guide, _guideTitle;
+        private Advice _advice;
+        private bool _adviceTurkish;
+        private float _adviceTimer;
+        private Transform _hinted;
+        private Button _autoLoadButton, _sellAllButton, _departButton;
+        private BriefingPanel _briefing;
         private int _shownGold = -1, _shownSeconds = -1, _shownNext = -2, _shownMeters = -1, _shownOnboard = -1, _shownForNext = -1, _shownCargo = -1, _shownSpeed = -1;
         private string _shownAlert;
 
@@ -45,8 +64,14 @@ namespace IronCaravan.Runtime
         // Leaderboard and game over
         private Text _boardList, _overTitle, _overVerdict, _overStats, _overRank;
 
+        /// <summary>True while the map covers the screen.</summary>
+        public bool MapOpen => _map != null && _map.Root.activeSelf;
+        /// <summary>True while the shunting yard or the track editor is open on top of the market.</summary>
+        public bool StationPanelOpen => _yard != null && (_yard.Root.activeSelf || _canyon.Root.activeSelf);
+
         private void Awake()
         {
+            BuildTexts();
             EnsureEventSystem();
             _audio = gameObject.AddComponent<AudioSource>();
             _audio.playOnAwake = false;
@@ -78,8 +103,18 @@ namespace IronCaravan.Runtime
             _flash.rectTransform.Fill();
 
             foreach (var screen in new[] { _menu, _howTo, _board, _gameRoot, _market, _pause, _over }) screen.SetActive(false);
+            BuildPanels();
             _hud.SetActive(false);
         }
+
+        private void BuildTexts()
+        {
+            for (int i = 0; i < _speedTexts.Length; i++) _speedTexts[i] = i + "<size=20> km/h</size>";
+            for (int i = 0; i < _meterTexts.Length; i++) _meterTexts[i] = i + " m";
+            for (int i = 0; i < _clockTexts.Length; i++) _clockTexts[i] = "SUNDOWN IN  " + i / 60 + ":" + (i % 60).ToString("00");
+        }
+
+        private static string Pick(string[] texts, int index) => texts[Mathf.Clamp(index, 0, texts.Length - 1)];
 
         private void OnEnable()
         {
@@ -105,27 +140,34 @@ namespace IronCaravan.Runtime
             _stack.ResetTo(_gameRoot);
         }
 
-        public void ShowMarket(DockReport report, bool announce)
+        /// <summary>Opens the market after docking, with the arrival report.</summary>
+        public void ShowMarket(DockReport report)
+        {
+            ShowReport(report);
+            if (report.Fares > 0) Play(SoundKit.Coin, 0.8f);
+            ReopenMarket();
+        }
+
+        /// <summary>Shows the market again (after a pause) with the report it already had.</summary>
+        public void ReopenMarket()
         {
             _hud.SetActive(true);
             _stack.ResetTo(_gameRoot);
             _stack.Push(_market);
 
-            var session = game.Session;
-            int station = session.DockedStation;
-            if (announce || report.Delivered > 0 || report.Boarded > 0)
-            {
-                string text = report.Delivered > 0
-                    ? "Delivered " + report.Delivered + (report.Delivered == 1 ? " passenger" : " passengers") + "  <color=#" + UIKit.Hex(UIKit.Good) + ">+$" + report.Fares + "</color>"
-                    : "No passengers for this stop";
-                text += "    ·    " + report.Boarded + " boarded    ·    " + session.WaitingAt(station) + " still waiting";
-                _marketReport.text = text;
-                if (report.Fares > 0) Play(SoundKit.Coin, 0.8f);
-            }
-
-            _marketTitle.text = session.StationName(station).ToUpperInvariant();
+            int station = game.Session.DockedStation;
+            _marketTitle.text = game.Session.StationName(station).ToUpperInvariant();
             _marketTags.text = TradeTags(station);
             RefreshMarket();
+        }
+
+        public void ShowReport(DockReport report)
+        {
+            var session = game.Session;
+            string text = report.Delivered > 0
+                ? "Delivered " + report.Delivered + (report.Delivered == 1 ? " passenger" : " passengers") + "  <color=#" + UIKit.Hex(UIKit.Good) + ">+$" + report.Fares + "</color>"
+                : "No passengers for this stop";
+            _marketReport.text = text + "    ·    " + report.Boarded + " boarded    ·    " + session.WaitingAt(session.DockedStation) + " still waiting";
         }
 
         public void ShowPause()
@@ -135,6 +177,26 @@ namespace IronCaravan.Runtime
         }
 
         public void HidePause() => _stack.Back();
+
+        public void ShowMap()
+        {
+            _map.Refresh();
+            _stack.ResetTo(_gameRoot);
+            _stack.Push(_map.Root);
+            Click();
+        }
+
+        private void OpenYard()
+        {
+            _yard.Refresh();
+            _stack.Push(_yard.Root);
+        }
+
+        private void OpenCanyon()
+        {
+            _canyon.Refresh();
+            _stack.Push(_canyon.Root);
+        }
 
         public void ShowGameOver(CaravanSession session, int rank)
         {
@@ -147,18 +209,20 @@ namespace IronCaravan.Runtime
             _overVerdict.text = verdict;
             _overVerdict.color = gold >= goal ? UIKit.Brass : UIKit.Muted;
             _overStats.text =
-                "Final purse            <b>$" + gold.ToString("N0") + "</b>   (contract $" + goal.ToString("N0") + ")\n" +
+                "Final purse            <color=#F2CE86>$" + gold.ToString("N0") + "</color>   (contract $" + goal.ToString("N0") + ")\n" +
                 "Trade profit           $" + session.TradeProfit.ToString("N0") + "\n" +
                 "Passenger fares        $" + session.FaresEarned.ToString("N0") + "   (" + session.PassengersDelivered + " delivered)\n" +
                 "Crates lost to raids   " + session.CratesLost + "\n" +
-                "Wagons bought          " + session.WagonsBought + "      Armor plates  " + session.ArmoredWagons;
+                "Wagons bought          " + session.WagonsBought + "      Armored wagons  " + session.ArmoredWagons;
             _overRank.text = rank > 0 ? "New leaderboard entry: #" + rank : "Not on the leaderboard this time.";
             Play(gold >= goal ? SoundKit.Coin : SoundKit.Click, 1f);
         }
 
         public void Back()
         {
-            if (_stack.Back()) Play(SoundKit.Click, 0.5f);
+            if (!_stack.Back()) return;
+            Click();
+            if (_market.activeSelf) RefreshMarket();
         }
 
         public void Flash(Color color)
@@ -167,6 +231,8 @@ namespace IronCaravan.Runtime
             _flashAlpha = color.a;
         }
 
+        public void Click() => Play(SoundKit.Click, 0.5f);
+        public void Clank() => Play(SoundKit.Clank, 0.8f);
         public void Alarm() => Play(SoundKit.Alarm, 0.7f);
 
         // ---- Frame ----------------------------------------------------------------------------
@@ -184,7 +250,7 @@ namespace IronCaravan.Runtime
                 if (_tickerLines[i] == null) continue;
                 _tickerAge[i] += dt;
                 var c = _ticker[i].color;
-                c.a = Mathf.Clamp01(1.4f - _tickerAge[i] / 10f);
+                c.a = Mathf.Clamp(1.4f - _tickerAge[i] / 10f, 0.4f, 1f); // old news stays readable
                 _ticker[i].color = c;
             }
 
@@ -192,6 +258,7 @@ namespace IronCaravan.Runtime
             if (session == null || !_hud.activeSelf) return;
             UpdateHud(session);
 
+            if (_canyon.Root.activeSelf) _canyon.Tick();
             if (_market.activeSelf)
             {
                 _marketRefresh -= dt;
@@ -213,19 +280,20 @@ namespace IronCaravan.Runtime
             int seconds = Mathf.CeilToInt(s.TimeLeft);
             if (seconds != _shownSeconds)
             {
-                _clock.text = "SUNDOWN IN  " + seconds / 60 + ":" + (seconds % 60).ToString("00");
+                _clock.text = Pick(_clockTexts, seconds);
                 _clock.color = seconds <= 30 ? UIKit.Bad : UIKit.Paper;
                 _dayBar.Value = s.TimeLeft / s.DayLength;
                 _shownSeconds = seconds;
             }
 
             int next = s.IsDocked ? s.DockedStation : game.NextStation;
-            int meters = s.IsDocked ? 0 : Mathf.RoundToInt(game.NextStationDistance);
+            int meters = s.IsDocked ? (game.IsBoarding ? -2 : 0) : Mathf.RoundToInt(game.NextStationDistance);
             if (next != _shownNext || meters != _shownMeters)
             {
-                _nextName.text = next < 0 ? "-" : (s.IsDocked ? "Docked at " : "Next stop  ") + s.StationName(next);
-                _nextDistance.text = s.IsDocked ? "Press W to depart" : meters + " m";
+                if (next != _shownNext || s.IsDocked != _shownDocked) _nextName.text = next < 0 ? "-" : (s.IsDocked ? "Docked at " : "Next stop  ") + s.StationName(next);
+                _nextDistance.text = game.IsBoarding ? "Passengers boarding" : s.IsDocked ? "Press W to depart" : Pick(_meterTexts, meters);
                 _shownNext = next;
+                _shownDocked = s.IsDocked;
                 _shownMeters = meters;
             }
 
@@ -248,13 +316,24 @@ namespace IronCaravan.Runtime
             int speed = Mathf.RoundToInt(game.SpeedKmh);
             if (speed != _shownSpeed)
             {
-                _speed.text = speed + "<size=22> km/h</size>";
+                _speed.text = Pick(_speedTexts, speed);
                 _shownSpeed = speed;
             }
+            _needle.localRotation = Quaternion.Euler(0f, 0f, 120f - 240f * Mathf.Clamp01(game.SpeedKmh / 110f));
             _throttleBar.Value = game.SpeedKmh / 110f;
             _throttleBar.Color = game.Throttle > 0f ? UIKit.Brass : game.Throttle < 0f ? UIKit.Bad : UIKit.Muted;
             _compassBar.Value = game.CompassCharge;
             _compassBar.Color = game.IsRewinding ? UIKit.Boom : new Color(0.45f, 0.75f, 1f);
+
+            int nextSwitch = game.NextSwitch;
+            int switchKey = nextSwitch < 0 ? -1 : nextSwitch * 4 + (game.IsBranchOpen(nextSwitch) ? 2 : 0) + (game.SwitchSetToBranch(nextSwitch) ? 1 : 0) + (game.Target + 1) * 100;
+            if (switchKey != _shownSwitch)
+            {
+                _shownSwitch = switchKey;
+                _switchText.text = SwitchText(s, nextSwitch);
+            }
+
+            UpdateGuide(s);
 
             string alert = AlertFor(s);
             if (!ReferenceEquals(alert, _shownAlert) && alert != _shownAlert)
@@ -265,6 +344,56 @@ namespace IronCaravan.Runtime
             }
         }
 
+        /// <summary>Looks at the situation four times a second and tells the player the next step; its button pulses.</summary>
+        private void UpdateGuide(CaravanSession s)
+        {
+            _adviceTimer -= Time.unscaledDeltaTime;
+            if (_adviceTimer <= 0f)
+            {
+                _adviceTimer = 0.25f;
+                var advice = s.IsDocked
+                    ? Advisor.AtStation(s, game.IsBoarding, game.Train.CanAddWagon)
+                    : Advisor.OnTheLine(s, game.Speed, game.NextStation, game.NextStationDistance);
+                if (!advice.Equals(_advice) || _adviceTurkish != HelpText.Turkish)
+                {
+                    _advice = advice;
+                    _adviceTurkish = HelpText.Turkish;
+                    _guideTitle.text = HelpText.GuideTitle;
+                    _guide.text = HelpText.For(advice, s);
+                    Hint(ButtonFor(advice));
+                }
+            }
+            if (_hinted != null) _hinted.localScale = Vector3.one * (1.04f + 0.04f * Mathf.Sin(Time.unscaledTime * 6f));
+        }
+
+        private Button ButtonFor(in Advice advice)
+        {
+            switch (advice.Kind)
+            {
+                case AdviceKind.Sell: return advice.Cargo < _rows.Length ? _rows[advice.Cargo].SellAll : null;
+                case AdviceKind.SellEverything: return _sellAllButton;
+                case AdviceKind.BuyWagon: return _wagonButton;
+                case AdviceKind.Buy: return _autoLoadButton;
+                case AdviceKind.DepartWithCargo:
+                case AdviceKind.DepartEmpty: return _departButton;
+                default: return null;
+            }
+        }
+
+        private void Hint(Button button)
+        {
+            if (_hinted != null) _hinted.localScale = Vector3.one;
+            _hinted = button != null ? button.transform : null;
+        }
+
+        private string SwitchText(CaravanSession s, int branch)
+        {
+            string target = game.Target >= 0 ? "Heading for <color=#" + UIKit.Hex(UIKit.Brass) + ">" + s.StationName(game.Target) + "</color>\n" : "[M] map\n";
+            if (branch < 0) return target;
+            if (!game.IsBranchOpen(branch)) return target + "Next switch: straight on (" + game.Track.BranchName(branch) + " not built)";
+            return target + "Next switch: " + (game.SwitchSetToBranch(branch) ? "<color=#" + UIKit.Hex(UIKit.Good) + ">" + game.Track.BranchName(branch) + "</color>  [A] straight" : "straight on  [D] " + game.Track.BranchName(branch));
+        }
+
         private string _alertCache;
         private int _alertKey = int.MinValue;
 
@@ -272,11 +401,23 @@ namespace IronCaravan.Runtime
         private string AlertFor(CaravanSession s)
         {
             int key; string text;
-            if (s.BanditsIncoming && !s.IsDocked)
+            if (game.IsBoarding)
+            {
+                key = 500 + s.Onboard;
+                if (key == _alertKey) return _alertCache;
+                text = "Boarding  " + s.Onboard + " / " + s.Seats + "   -   [E] skip to market";
+            }
+            else if (s.BanditsIncoming && !s.IsDocked)
             {
                 key = 1000 + Mathf.CeilToInt(s.BanditEta);
                 if (key == _alertKey) return _alertCache;
                 text = "<color=#" + UIKit.Hex(UIKit.Bad) + ">BANDITS IN " + Mathf.CeilToInt(s.BanditEta) + " s</color>  -  reach a station!";
+            }
+            else if (s.HasCutWagons && s.LootTimeLeft > 0f)
+            {
+                key = 5000 + Mathf.CeilToInt(s.LootTimeLeft);
+                if (key == _alertKey) return _alertCache;
+                text = "<color=#" + UIKit.Hex(UIKit.Bad) + ">WAGONS CUT OFF</color>  -  back up  [S]  or rewind  [R]   (" + Mathf.CeilToInt(s.LootTimeLeft) + " s)";
             }
             else if (game.TooFastToDock)
             {
@@ -284,11 +425,11 @@ namespace IronCaravan.Runtime
                 if (key == _alertKey) return _alertCache;
                 text = "Too fast to dock  -  ease off  [S]  or brake  [Space]";
             }
-            else if (s.StormTimeLeft > 0f)
+            else if (s.StormOn(game.CurrentLine))
             {
                 key = 3000 + Mathf.CeilToInt(s.StormTimeLeft);
                 if (key == _alertKey) return _alertCache;
-                text = "SALT STORM  -  top speed cut  (" + Mathf.CeilToInt(s.StormTimeLeft) + " s)";
+                text = "SALT STORM on this line  -  top speed cut  (" + Mathf.CeilToInt(s.StormTimeLeft) + " s)";
             }
             else if (s.BoostStation >= 0)
             {
@@ -351,11 +492,14 @@ namespace IronCaravan.Runtime
             _marketHold.text = s.CargoWeight.ToString("0") + " / " + s.CargoCapacity.ToString("0") + " t";
             _marketSeats.text = s.Onboard + " / " + s.Seats;
 
+            _canyonButton.interactable = game.HasCanyon;
+            _canyonButton.SetLabel(game.CanyonOpen ? "Canyon Line  (open)" : "Lay Canyon Track");
             bool canWagon = game.Train.CanAddWagon;
             _wagonButton.SetLabel(canWagon ? "Buy Wagon  $" + s.WagonCost : "Train is full");
             _wagonButton.interactable = canWagon && s.Gold >= s.WagonCost;
-            _armorButton.SetLabel("Armor Plate  $" + s.ArmorCost);
-            _armorButton.interactable = s.Gold >= s.ArmorCost;
+            bool canArmor = game.Train.HasRoom && game.Train.ArmoredWagon != null;
+            _armorButton.SetLabel(canArmor ? "Armor Wagon $" + s.ArmorCost : "No room");
+            _armorButton.interactable = canArmor && s.Gold >= s.ArmorCost;
         }
 
         private void ApplySort(CaravanSession s, int station)
@@ -439,27 +583,32 @@ namespace IronCaravan.Runtime
             var screen = UIKit.Rect("MainMenu", _root).Fill();
             _menu = screen.gameObject;
 
-            var shade = UIKit.Image("Shade", screen, new Color(0.05f, 0.04f, 0.03f, 0.82f), true);
-            shade.rectTransform.Place(Vector2.zero, new Vector2(0f, 1f), Vector2.zero, new Vector2(620f, 0f));
-            var edge = UIKit.Image("Edge", shade.transform, UIKit.Brass);
-            edge.rectTransform.Place(new Vector2(1f, 0f), Vector2.one, new Vector2(-3f, 0f), Vector2.zero);
+            // Gears turn behind a riveted board; copper pipes carry the buttons.
+            UIKit.Gear(screen, false, 300f, new Vector2(0f, 1f), new Vector2(630f, -150f), 10f);
+            UIKit.Gear(screen, true, 210f, new Vector2(0f, 1f), new Vector2(660f, -388f), -14f);
+            UIKit.Gear(screen, true, 260f, Vector2.zero, new Vector2(630f, 120f), -8f);
+            var shade = UIKit.Frame("Board", screen, UIKit.Panel);
+            shade.rectTransform.Place(Vector2.zero, new Vector2(0f, 1f), new Vector2(24f, 24f), new Vector2(640f, -24f));
 
-            var title = UIKit.Label("Title", shade.transform, "IRON\nCARAVAN", 104, UIKit.Brass, TextAnchor.UpperLeft, FontStyle.Bold);
-            title.lineSpacing = 0.85f;
-            title.horizontalOverflow = HorizontalWrapMode.Overflow;
-            title.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(70f, -330f), new Vector2(-40f, -90f));
-            var tag = UIKit.Label("Tagline", shade.transform, "Run the salt line. Buy low, haul hard, sell high,\nand make your fortune before the sun goes down.", 24, UIKit.Muted, TextAnchor.UpperLeft);
-            tag.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(72f, -420f), new Vector2(-40f, -340f));
+            var title = UIKit.Title("Title", shade.transform, "IRON\nCARAVAN", 88, UIKit.Brass, TextAnchor.UpperLeft);
+            title.lineSpacing = 0.9f;
+            title.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(70f, -330f), new Vector2(-40f, -70f));
+            var tag = UIKit.Label("Tagline", shade.transform, "Run the salt line. Buy low, haul hard, sell high,\nand make your fortune before the sun goes down.", 22, UIKit.Muted, TextAnchor.UpperLeft);
+            tag.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(72f, -410f), new Vector2(-40f, -330f));
 
-            var column = UIKit.Rect("Buttons", shade.transform).Place(new Vector2(0f, 1f), Vector2.one, new Vector2(70f, -800f), new Vector2(-90f, -470f));
+            UIKit.Pipe(shade.transform, 150f, -450f, -860f);
+            UIKit.Pipe(shade.transform, 466f, -450f, -860f);
+            var column = UIKit.Rect("Buttons", shade.transform).Place(new Vector2(0f, 1f), Vector2.one, new Vector2(70f, -890f), new Vector2(-70f, -490f));
             UIKit.Column(column, 16f);
-            Btn(column, "NEW RUN", () => game.StartRun(), 30, true).Size(height: 72f);
+            Btn(column, "NEW RUN", () => { _briefing.Refresh(); _stack.Push(_briefing.Root); }, 30, true).Size(height: 72f);
             Btn(column, "How to Play", () => _stack.Push(_howTo), 26).Size(height: 60f);
             Btn(column, "Leaderboard", () => { RefreshBoard(); _stack.Push(_board); }, 26).Size(height: 60f);
+            Button language = null;
+            language = Btn(column, HelpText.LanguageButton, () => { HelpText.Turkish = !HelpText.Turkish; language.SetLabel(HelpText.LanguageButton); }, 24).Size(height: 60f);
             Btn(column, "Quit", () => game.QuitGame(), 26).Size(height: 60f);
 
-            var credits = UIKit.Label("Credits", shade.transform, "Unity 101 data-structures project  ·  Models: Kenney Train Kit (CC0)", 16, UIKit.Muted, TextAnchor.LowerLeft);
-            credits.rectTransform.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(72f, 30f), new Vector2(-30f, 80f));
+            var credits = UIKit.Label("Credits", shade.transform, "Unity 101 data-structures project  ·  Models: Kenney Train Kit (CC0)\nFonts: Rye, Zilla Slab (OFL)", 16, UIKit.Muted, TextAnchor.LowerLeft);
+            credits.rectTransform.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(72f, 44f), new Vector2(-30f, 100f));
         }
 
         private RectTransform Modal(string name, Vector2 size, string heading, out GameObject screen)
@@ -468,24 +617,34 @@ namespace IronCaravan.Runtime
             screen = rt.gameObject;
             UIKit.Image("Dim", rt, new Color(0f, 0f, 0f, 0.55f), true).rectTransform.Fill();
             var panel = UIKit.Frame("Panel", rt, UIKit.Panel).rectTransform.Box(new Vector2(0.5f, 0.5f), size, Vector2.zero);
-            var title = UIKit.Label("Heading", panel, heading, 44, UIKit.Brass, TextAnchor.UpperCenter, FontStyle.Bold);
-            title.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(30f, -90f), new Vector2(-30f, -28f));
+            // Cream name plate on the top edge, a gear peeking out at each end.
+            float plateWidth = Mathf.Min(size.x - 160f, 600f);
+            UIKit.Gear(panel, false, 128f, new Vector2(0.5f, 1f), new Vector2(-plateWidth * 0.5f, 0f), 14f);
+            UIKit.Gear(panel, true, 128f, new Vector2(0.5f, 1f), new Vector2(plateWidth * 0.5f, 0f), -14f);
+            var plate = UIKit.Art("Plate", panel, "plate", UIKit.PanelLight);
+            plate.rectTransform.Place(new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(-plateWidth * 0.5f, -48f), new Vector2(plateWidth * 0.5f, 38f));
+            var title = UIKit.Title("Heading", panel, heading, 40, UIKit.Brass, TextAnchor.MiddleCenter);
+            title.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(30f, -48f), new Vector2(-30f, 38f));
+            if (plate.sprite != null) title.OnPaper();
             return panel;
         }
 
         private void BuildHowTo()
         {
-            var panel = Modal("HowTo", new Vector2(1060f, 760f), "HOW TO PLAY", out _howTo);
+            var panel = Modal("HowTo", new Vector2(1180f, 860f), "HOW TO PLAY", out _howTo);
             var body = UIKit.Label("Body", panel,
-                "<b>Goal</b>   Earn the contract sum before sundown. Your final purse is your score.\n\n" +
-                "<b>Drive</b>   <color=#E8A33D>W / Up</color> throttle   <color=#E8A33D>S / Down</color> brake and reverse   <color=#E8A33D>Space</color> hard brake   <color=#E8A33D>C</color> overview camera\n\n" +
-                "<b>Dock</b>   Roll slowly into a platform to stop there. Passengers for that station get off and pay; new ones board, VIPs first.\n\n" +
-                "<b>Trade</b>   Each town sells some cargo cheap and pays well for others. Buy where it is cheap, sell where it is wanted. " +
+                "<color=#F2CE86>Goal</color>   Earn the contract sum before sundown. Your final purse is your score.\n\n" +
+                "<color=#F2CE86>Drive</color>   <color=#E8A33D>W / Up</color> throttle   <color=#E8A33D>S / Down</color> brake and reverse   <color=#E8A33D>Space</color> hard brake   <color=#E8A33D>C</color> overview camera\n\n" +
+                "<color=#F2CE86>Dock</color>   Roll slowly into a platform to stop there. Passengers for that station get off and pay; new ones walk on one by one, VIPs first. <color=#E8A33D>E</color> skips the boarding.\n\n" +
+                "<color=#F2CE86>Trade</color>   Each town sells some cargo cheap and pays well for others. Buy where it is cheap, sell where it is wanted. " +
                 "Click a column header to sort the market. <i>Auto Load</i> fills the hold with the best profit per ton.\n\n" +
-                "<b>Upgrade</b>   More wagons carry more cargo but pull slower. Armor plates protect against raids.\n\n" +
-                "<b>Telegraph</b>   Salt storms slow you down, bandits raid trains caught between stations, and price booms pay double for a while.\n\n" +
-                "<b>Time Compass</b>   Hold <color=#E8A33D>R</color> to roll the train back a few seconds - handy after overshooting a platform. It recharges slowly.",
-                23, UIKit.Paper, TextAnchor.UpperLeft);
+                "<color=#F2CE86>Upgrade</color>   More wagons carry more cargo but pull slower. An armored wagon goes into the middle of the train and guards the couplings next to it.\n\n" +
+                "<color=#F2CE86>Telegraph</color>   Salt storms slow one line, bandits cut wagons off trains caught between stations, and price booms pay double for a while. " +
+                "Back up slowly to couple lost wagons again.\n\n" +
+                "<color=#F2CE86>Map</color>   <color=#E8A33D>M</color> opens the map: click a town for the fastest route. <color=#E8A33D>A / D</color> set the next switch yourself.\n\n" +
+                "<color=#F2CE86>Yard</color>   At a station, arrange your wagons or lay the canyon track to open a shortcut.\n\n" +
+                "<color=#F2CE86>Time Compass</color>   Hold <color=#E8A33D>R</color> to roll the train back up to 10 seconds - handy after overshooting a platform or a raid. It recharges slowly.",
+                21, UIKit.Paper, TextAnchor.UpperLeft);
             body.lineSpacing = 1.1f;
             body.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(50f, 110f), new Vector2(-50f, -110f));
             var back = Btn(panel, "Back  [Esc]", Back, 24);
@@ -524,7 +683,7 @@ namespace IronCaravan.Runtime
 
         private void BuildPause()
         {
-            var panel = Modal("Pause", new Vector2(520f, 520f), "PAUSED", out _pause);
+            var panel = Modal("Pause", new Vector2(520f, 460f), "PAUSED", out _pause);
             var column = UIKit.Rect("Buttons", panel).Place(Vector2.zero, Vector2.one, new Vector2(70f, 50f), new Vector2(-70f, -120f));
             UIKit.Column(column, 14f);
             Btn(column, "Resume  [Esc]", () => game.Resume(), 26, true).Size(height: 64f);
@@ -559,76 +718,100 @@ namespace IronCaravan.Runtime
 
             // Purse, top left.
             var purse = UIKit.Frame("Purse", hud, UIKit.Ink).rectTransform.Box(new Vector2(0f, 1f), new Vector2(420f, 136f), new Vector2(24f, -24f));
+            Icon(purse, "icon_coin", new Vector2(0f, 1f), 66f, new Vector2(22f, -16f));
             _gold = UIKit.Label("Gold", purse, "$0", 54, UIKit.Brass, TextAnchor.UpperLeft, FontStyle.Bold);
-            _gold.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(24f, 50f), new Vector2(-20f, -12f));
+            _gold.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(102f, 50f), new Vector2(-20f, -14f));
             _goal = UIKit.Label("Goal", purse, "", 20, UIKit.Muted, TextAnchor.LowerLeft);
             _goal.rectTransform.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(24f, 30f), new Vector2(-20f, 58f));
             _goalBar = UIKit.Bar("GoalBar", purse, UIKit.Brass);
             _goalBar.Root.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(24f, 16f), new Vector2(-24f, 24f));
 
+            // Next step, under the purse.
+            var guide = UIKit.Art("Guide", hud, "tape", new Color(0.92f, 0.86f, 0.71f)).rectTransform.Box(new Vector2(0f, 1f), new Vector2(474f, 88f), new Vector2(24f, -166f));
+            _guideTitle = UIKit.Label("Title", guide, HelpText.GuideTitle, 15, UIKit.DarkInk, TextAnchor.UpperLeft, FontStyle.Bold).OnPaper();
+            _guideTitle.color = new Color(0.62f, 0.16f, 0.1f);
+            _guideTitle.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(16f, 0f), new Vector2(-12f, -7f));
+            _guide = UIKit.Label("Text", guide, "", 20, UIKit.DarkInk, TextAnchor.UpperLeft, FontStyle.Bold).OnPaper();
+            _guide.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(16f, 6f), new Vector2(-12f, -28f));
+
             // Clock, top centre.
             var clock = UIKit.Frame("Clock", hud, UIKit.Ink).rectTransform.Box(new Vector2(0.5f, 1f), new Vector2(380f, 70f), new Vector2(0f, -24f));
+            Icon(clock, "icon_clock", new Vector2(0f, 0.5f), 78f, new Vector2(-34f, 2f));
             _clock = UIKit.Label("Time", clock, "", 28, UIKit.Paper, TextAnchor.MiddleCenter, FontStyle.Bold);
-            _clock.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(10f, 14f), new Vector2(-10f, -4f));
+            _clock.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(36f, 16f), new Vector2(-12f, -8f));
             _dayBar = UIKit.Bar("DayBar", clock, new Color(0.95f, 0.75f, 0.4f));
-            _dayBar.Root.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(16f, 8f), new Vector2(-16f, 14f));
+            _dayBar.Root.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(50f, 13f), new Vector2(-24f, 23f));
 
-            var alertBox = UIKit.Image("Alert", hud, new Color(0.05f, 0.03f, 0.02f, 0.8f));
+            var alertBox = UIKit.Art("Alert", hud, "hud", new Color(0.05f, 0.03f, 0.02f, 0.8f));
             alertBox.rectTransform.Box(new Vector2(0.5f, 1f), new Vector2(820f, 56f), new Vector2(0f, -108f));
             _alert = UIKit.Label("Text", alertBox.transform, "", 26, UIKit.Paper, TextAnchor.MiddleCenter, FontStyle.Bold);
             _alert.rectTransform.Fill();
             alertBox.gameObject.SetActive(false);
 
             // Route, top right.
-            var route = UIKit.Frame("Route", hud, UIKit.Ink).rectTransform.Box(new Vector2(1f, 1f), new Vector2(440f, 190f), new Vector2(-24f, -24f));
+            var route = UIKit.Frame("Route", hud, UIKit.Ink).rectTransform.Box(new Vector2(1f, 1f), new Vector2(440f, 230f), new Vector2(-24f, -24f));
+            _switchText = UIKit.Label("Switch", route, "", 17, UIKit.Muted, TextAnchor.UpperLeft);
+            _switchText.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(22f, -204f), new Vector2(-14f, -158f));
             _nextName = UIKit.Label("Next", route, "", 28, UIKit.Paper, TextAnchor.UpperLeft, FontStyle.Bold);
             _nextName.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(22f, -56f), new Vector2(-20f, -14f));
             _nextDistance = UIKit.Label("Distance", route, "", 22, UIKit.Brass, TextAnchor.UpperLeft);
             _nextDistance.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(22f, -88f), new Vector2(-20f, -56f));
             _passengers = UIKit.Label("Passengers", route, "", 21, UIKit.Paper, TextAnchor.UpperLeft);
-            _passengers.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(22f, -122f), new Vector2(-20f, -94f));
+            _passengers.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(60f, -122f), new Vector2(-20f, -94f));
             _cargo = UIKit.Label("Cargo", route, "", 21, UIKit.Paper, TextAnchor.UpperLeft);
-            _cargo.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(22f, -154f), new Vector2(-20f, -126f));
+            _cargo.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(60f, -154f), new Vector2(-20f, -126f));
+            Icon(route, "icon_person", new Vector2(0f, 1f), 30f, new Vector2(20f, -93f));
+            Icon(route, "icon_crate", new Vector2(0f, 1f), 28f, new Vector2(21f, -126f));
             _cargoBar = UIKit.Bar("CargoBar", route, new Color(0.55f, 0.8f, 0.5f));
             _cargoBar.Root.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(22f, 16f), new Vector2(-22f, 24f));
 
             // Speed and compass, bottom left.
-            var gauge = UIKit.Frame("Gauge", hud, UIKit.Ink).rectTransform.Box(Vector2.zero, new Vector2(340f, 170f), new Vector2(24f, 24f));
-            _speed = UIKit.Label("Speed", gauge, "0", 56, UIKit.Paper, TextAnchor.UpperLeft, FontStyle.Bold);
-            _speed.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(22f, -82f), new Vector2(-20f, -10f));
+            var gauge = UIKit.Frame("Gauge", hud, UIKit.Ink).rectTransform.Box(Vector2.zero, new Vector2(400f, 150f), new Vector2(24f, 24f));
+            var dial = UIKit.Art("Dial", gauge, "dial", UIKit.Ink).rectTransform.Box(Vector2.zero, new Vector2(196f, 196f), new Vector2(-8f, -8f));
+            _needle = UIKit.Art("Needle", dial, "needle", Color.clear).rectTransform.Fill();
+            _speed = UIKit.Label("Speed", gauge, "0", 44, UIKit.Paper, TextAnchor.UpperLeft, FontStyle.Bold);
+            _speed.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(200f, -64f), new Vector2(-14f, -14f));
             _throttleBar = UIKit.Bar("Throttle", gauge, UIKit.Brass);
-            _throttleBar.Root.Place(new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(22f, -96f), new Vector2(-22f, -86f));
-            _compassLabel = UIKit.Label("CompassLabel", gauge, "TIME COMPASS   hold R", 18, UIKit.Muted, TextAnchor.LowerLeft);
-            _compassLabel.rectTransform.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(22f, 36f), new Vector2(-20f, 64f));
+            _throttleBar.Root.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(200f, -80f), new Vector2(-24f, -68f));
+            _compassLabel = UIKit.Label("CompassLabel", gauge, "TIME COMPASS  [R]", 17, UIKit.Muted, TextAnchor.LowerLeft);
+            _compassLabel.rectTransform.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(200f, 36f), new Vector2(-14f, 60f));
             _compassBar = UIKit.Bar("Compass", gauge, new Color(0.45f, 0.75f, 1f));
-            _compassBar.Root.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(22f, 18f), new Vector2(-22f, 30f));
+            _compassBar.Root.Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(200f, 20f), new Vector2(-24f, 32f));
 
             // Telegraph ticker, bottom centre.
-            var ticker = UIKit.Image("Telegraph", hud, new Color(0.05f, 0.04f, 0.03f, 0.55f));
+            var ticker = UIKit.Art("Telegraph", hud, "tape", new Color(0.05f, 0.04f, 0.03f, 0.55f));
+            bool paper = ticker.sprite != null;
             ticker.rectTransform.Box(new Vector2(0.5f, 0f), new Vector2(920f, 118f), new Vector2(0f, 24f));
             var head = UIKit.Label("Head", ticker.transform, "TELEGRAPH", 15, UIKit.Brass, TextAnchor.UpperLeft, FontStyle.Bold);
             head.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(18f, -26f), new Vector2(-18f, -6f));
+            if (paper) { head.OnPaper(); head.color = new Color(0.62f, 0.16f, 0.1f); }
             for (int i = 0; i < _ticker.Length; i++)
             {
                 _ticker[i] = UIKit.Label("Line" + i, ticker.transform, "", 20, UIKit.Paper, TextAnchor.MiddleLeft);
-                float top = -28f - i * 28f;
+                if (paper) _ticker[i].OnPaper();
+                float top = -26f - i * 28f;
                 _ticker[i].rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(18f, top - 28f), new Vector2(-18f, top));
                 _ticker[i].horizontalOverflow = HorizontalWrapMode.Overflow;
             }
 
             // Controls, bottom right.
-            var help = UIKit.Label("Controls", hud,
-                "<b>W/S</b> throttle   <b>Space</b> brake\n<b>R</b> rewind   <b>C</b> camera   <b>Esc</b> pause", 18, UIKit.Muted, TextAnchor.LowerRight);
-            help.rectTransform.Box(new Vector2(1f, 0f), new Vector2(420f, 60f), new Vector2(-28f, 28f));
+            var controls = UIKit.Frame("ControlsBox", hud, UIKit.Ink).rectTransform.Box(new Vector2(1f, 0f), new Vector2(470f, 80f), new Vector2(-24f, 24f));
+            var help = UIKit.Label("Controls", controls,
+                "[W/S] throttle   [Space] brake   [A/D] switch   [M] map\n[R] rewind   [C] camera   [Esc] pause", 18, UIKit.Paper, TextAnchor.MiddleCenter);
+            help.rectTransform.Fill();
         }
+
+        private static void Icon(Transform parent, string sprite, Vector2 anchor, float size, Vector2 offset) =>
+            UIKit.Art("Icon", parent, sprite, Color.clear).rectTransform.Box(anchor, new Vector2(size, size), offset);
 
         private void BuildMarket()
         {
             var screen = UIKit.Rect("Market", _root).Fill();
             _market = screen.gameObject;
-            var panel = UIKit.Frame("Panel", screen, UIKit.Panel).rectTransform.Box(new Vector2(0.5f, 0.5f), new Vector2(1380f, 640f), new Vector2(0f, -40f));
+            UIKit.Gear(screen, true, 190f, new Vector2(0.5f, 0.5f), new Vector2(690f, -330f), -11f);
+            var panel = UIKit.Frame("Panel", screen, UIKit.Panel).rectTransform.Box(new Vector2(0.5f, 0.5f), new Vector2(1400f, 660f), new Vector2(0f, -44f));
 
-            _marketTitle = UIKit.Label("Title", panel, "", 46, UIKit.Brass, TextAnchor.UpperLeft, FontStyle.Bold);
+            _marketTitle = UIKit.Title("Title", panel, "", 42, UIKit.Brass, TextAnchor.UpperLeft);
             _marketTitle.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(36f, -80f), new Vector2(-400f, -20f));
             var sub = UIKit.Label("Sub", panel, "TRADING POST", 16, UIKit.Muted, TextAnchor.UpperRight, FontStyle.Bold);
             sub.rectTransform.Place(new Vector2(0f, 1f), Vector2.one, new Vector2(36f, -60f), new Vector2(-36f, -30f));
@@ -646,11 +829,11 @@ namespace IronCaravan.Runtime
             _headers[2] = HeaderButton(header, "Rarity", 120f, () => SortBy(MarketColumn.Rarity, 2));
             _headers[3] = HeaderButton(header, "Buy", 90f, () => SortBy(MarketColumn.Price, 3));
             HeaderLabel(header, "Sell", 90f);
-            HeaderLabel(header, "Best elsewhere", 300f);
+            HeaderLabel(header, "Best elsewhere", 262f);
             HeaderLabel(header, "Hold", 70f);
 
-            var list = UIKit.Rect("Rows", panel).Place(new Vector2(0f, 1f), Vector2.one, new Vector2(30f, -520f), new Vector2(-30f, -202f));
-            UIKit.Column(list, 4f);
+            var list = UIKit.Rect("Rows", panel).Place(new Vector2(0f, 1f), Vector2.one, new Vector2(30f, -550f), new Vector2(-30f, -204f));
+            UIKit.Column(list, 2f);
 
             int count = game != null ? game.CargoCount : 0;
             for (int c = 0; c < count; c++)
@@ -662,17 +845,41 @@ namespace IronCaravan.Runtime
             _rows = new MarketRow[count];
             for (int c = 0; c < count; c++) _rows[c] = BuildRow(list, c);
 
+            // Yard bar above the market.
+            var yard = UIKit.Frame("YardBar", screen, UIKit.Panel).rectTransform.Box(new Vector2(0.5f, 0.5f), new Vector2(900f, 78f), new Vector2(0f, 328f));
+            var yardRow = UIKit.Rect("Row", yard).Place(Vector2.zero, Vector2.one, new Vector2(14f, 10f), new Vector2(-14f, -12f));
+            UIKit.Row(yardRow, 14f).childForceExpandWidth = true;
+            Btn(yardRow, "Shunting Yard", OpenYard, 22);
+            _canyonButton = Btn(yardRow, "Lay Canyon Track", OpenCanyon, 22);
+            Btn(yardRow, "Map  [M]", () => game.OpenMap(), 22);
+
             // Footer.
             var footer = UIKit.Rect("Footer", panel).Place(Vector2.zero, new Vector2(1f, 0f), new Vector2(30f, 24f), new Vector2(-30f, 96f));
             UIKit.Row(footer, 10f);
-            _marketGold = Stat(footer, "PURSE", 150f);
+            _marketGold = Stat(footer, "PURSE", 140f);
             _marketHold = Stat(footer, "HOLD", 150f);
-            _marketSeats = Stat(footer, "SEATS", 110f);
-            Btn(footer, "Auto Load", () => { if (game.Session.AutoLoad() > 0) Play(SoundKit.Click, 0.7f); RefreshMarket(); }, 22).Size(width: 150f);
-            Btn(footer, "Sell All", () => { if (game.Session.SellAll() > 0) Play(SoundKit.Coin, 0.8f); RefreshMarket(); }, 22).Size(width: 130f);
-            _wagonButton = Btn(footer, "Buy Wagon", () => { if (game.BuyWagon()) Play(SoundKit.Coin, 0.8f); RefreshMarket(); }, 21).Size(width: 200f);
-            _armorButton = Btn(footer, "Armor Plate", () => { if (game.BuyArmor()) Play(SoundKit.Coin, 0.8f); RefreshMarket(); }, 21).Size(width: 200f);
-            Btn(footer, "DEPART  [W]", () => game.Depart(), 24, true).Size(width: 200f);
+            _marketSeats = Stat(footer, "SEATS", 100f);
+            _autoLoadButton = Btn(footer, "Auto Load", () => { if (game.Session.AutoLoad() > 0) Play(SoundKit.Click, 0.7f); RefreshMarket(); }, 22).Size(width: 140f);
+            _sellAllButton = Btn(footer, "Sell All", () => { if (game.Session.SellAll() > 0) Play(SoundKit.Coin, 0.8f); RefreshMarket(); }, 22).Size(width: 120f);
+            _wagonButton = Btn(footer, "Buy Wagon", () => { if (game.BuyWagon()) Play(SoundKit.Coin, 0.8f); RefreshMarket(); }, 21).Size(width: 195f);
+            _armorButton = Btn(footer, "Armor Plate", () => { if (game.BuyArmor()) Play(SoundKit.Coin, 0.8f); RefreshMarket(); }, 21).Size(width: 210f);
+            _departButton = Btn(footer, "DEPART  [W]", () => game.Depart(), 24, true).Size(width: 185f);
+        }
+
+        private void BuildPanels()
+        {
+            var panel = Modal("Yard", new Vector2(1500f, 580f), "SHUNTING YARD", out var root);
+            _yard = new YardPanel(panel, root, game, Back);
+            root.SetActive(false);
+            panel = Modal("Canyon", new Vector2(960f, 780f), "CANYON TRACK", out root);
+            _canyon = new CanyonPanel(panel, root, game, Back);
+            root.SetActive(false);
+            panel = Modal("Map", new Vector2(1420f, 760f), "RAILWAY MAP", out root);
+            _map = new MapPanel(panel, root, game, () => game.Resume());
+            root.SetActive(false);
+            panel = Modal("Briefing", new Vector2(1240f, 760f), HelpText.BriefingTitle, out root);
+            _briefing = new BriefingPanel(panel, root, game, Click);
+            root.SetActive(false);
         }
 
         private Text HeaderButton(Transform parent, string text, float width, UnityEngine.Events.UnityAction onClick)
@@ -693,7 +900,7 @@ namespace IronCaravan.Runtime
 
         private static Text Stat(Transform parent, string caption, float width)
         {
-            var box = UIKit.Image(caption, parent, new Color(0f, 0f, 0f, 0.35f));
+            var box = UIKit.Art(caption, parent, "inset", new Color(0f, 0f, 0f, 0.35f));
             box.Size(width: width);
             var cap = UIKit.Label("Caption", box.transform, caption, 14, UIKit.Muted, TextAnchor.UpperCenter, FontStyle.Bold);
             cap.rectTransform.Place(Vector2.zero, Vector2.one, new Vector2(0f, 0f), new Vector2(0f, -6f));
@@ -706,9 +913,9 @@ namespace IronCaravan.Runtime
         {
             var def = game.CargoDef(cargo);
             var bg = UIKit.Image("Row" + cargo, parent, cargo % 2 == 0 ? new Color(1f, 1f, 1f, 0.04f) : new Color(0f, 0f, 0f, 0.15f));
-            bg.Size(height: 50f);
+            bg.Size(height: 41f); // eight rows fit above the footer
             var rt = bg.rectTransform;
-            UIKit.Row(rt, 6f).padding = new RectOffset(10, 6, 4, 4);
+            UIKit.Row(rt, 6f).padding = new RectOffset(10, 6, 2, 2);
 
             var row = new MarketRow { Root = rt };
             row.Name = Cell(rt, def.DisplayName, 240f, TextAnchor.MiddleLeft, UIKit.Paper, 22);
@@ -716,7 +923,7 @@ namespace IronCaravan.Runtime
             Cell(rt, RarityName(def.Rarity), 120f, TextAnchor.MiddleCenter, RarityColor(def.Rarity), 19);
             row.Buy = Cell(rt, "", 90f, TextAnchor.MiddleCenter, UIKit.Paper, 22);
             row.Sell = Cell(rt, "", 90f, TextAnchor.MiddleCenter, UIKit.Paper, 22);
-            row.Best = Cell(rt, "", 300f, TextAnchor.MiddleLeft, UIKit.Paper, 21);
+            row.Best = Cell(rt, "", 262f, TextAnchor.MiddleLeft, UIKit.Paper, 21);
             row.Held = Cell(rt, "", 70f, TextAnchor.MiddleCenter, UIKit.Brass, 24);
 
             row.BuyOne = Btn(rt, "+1", () => Trade(cargo, 1), 20).Size(width: 62f);

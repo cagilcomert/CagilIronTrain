@@ -14,12 +14,27 @@ namespace IronCaravan.Runtime
         private void Awake()
         {
             _free = new ArrayStack<GameObject>(Mathf.Max(1, prewarm));
-            for (int i = 0; i < prewarm; i++) Release(Create());
+            if (prefab != null) Prewarm();
+        }
+
+        /// <summary>Adds a pool to <paramref name="host"/> that copies <paramref name="template"/>. For pools made in code.</summary>
+        public static ObjectPool Create(GameObject host, GameObject template, int prewarm)
+        {
+            var pool = host.AddComponent<ObjectPool>();
+            pool.prefab = template;
+            pool.prewarm = prewarm;
+            pool.Prewarm();
+            return pool;
+        }
+
+        private void Prewarm()
+        {
+            for (int i = 0; i < prewarm; i++) Release(CreateInstance());
         }
 
         public GameObject Get()
         {
-            var go = _free.TryPop(out var pooled) ? pooled : Create();
+            var go = _free.TryPop(out var pooled) ? pooled : CreateInstance();
             go.SetActive(true);
             return go;
         }
@@ -30,6 +45,6 @@ namespace IronCaravan.Runtime
             _free.Push(go);
         }
 
-        private GameObject Create() => Instantiate(prefab, transform);
+        private GameObject CreateInstance() => Instantiate(prefab, transform);
     }
 }

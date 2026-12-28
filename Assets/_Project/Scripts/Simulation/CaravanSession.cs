@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using IronCaravan.Collections;
 
 namespace IronCaravan.Simulation
@@ -16,6 +17,24 @@ namespace IronCaravan.Simulation
         public string Name;
         public int[] Produces = Array.Empty<int>(); // sold cheap here
         public int[] Demands = Array.Empty<int>();  // bought expensive here
+        public int PlatformCapacity = 8;
+    }
+
+    /// <summary>Seconds, picked at random between Min and Max.</summary>
+    public struct TimeRange
+    {
+        public float Min, Max;
+        public TimeRange(float min, float max) { Min = min; Max = max; }
+    }
+
+    /// <summary>When world events happen and how long they last. The game fills this from the RunSettings asset.</summary>
+    public sealed class EventTimings
+    {
+        public float StormSeconds = 40f, BoomSeconds = 60f, BanditWarningSeconds = 10f, LootSeconds = 45f;
+        public TimeRange FirstVip = new TimeRange(20f, 30f), NextVip = new TimeRange(40f, 60f);
+        public TimeRange FirstBoom = new TimeRange(30f, 45f), NextBoom = new TimeRange(45f, 70f);
+        public TimeRange FirstStorm = new TimeRange(50f, 75f), NextStorm = new TimeRange(60f, 90f);
+        public TimeRange FirstBandits = new TimeRange(70f, 95f), NextBandits = new TimeRange(55f, 80f);
     }
 
     public sealed class SessionConfig
@@ -28,6 +47,8 @@ namespace IronCaravan.Simulation
         public int Seats = 12;
         public float CargoCapacity = 100f;
         public int ArmoredWagons;
+        public string[] StormLines; // names of the lines a storm can hit; null = it covers the whole map
+        public EventTimings Timings = new EventTimings();
         public int Seed = 1234;
         public bool RandomEvents = true;
         public bool SpawnPassengers = true;
@@ -40,6 +61,14 @@ namespace IronCaravan.Simulation
         public int Boarded;
     }
 
+    /// <summary>One buy-here, sell-there deal.</summary>
+    public struct Trade
+    {
+        public int From, To, Cargo;
+        public int Profit;        // per crate
+        public float ProfitPerTon;
+    }
+
     /// <summary>
     /// One run of Iron Caravan as plain C#: clock, gold, cargo hold, passengers, prices and world events.
     /// The Unity layer only feeds it time and docking, then draws what it says. Tick allocates nothing
@@ -49,16 +78,14 @@ namespace IronCaravan.Simulation
     {
         public const float DockedPriceDrift = 0.15f;
         private const float PassengerInterval = 4.5f;
-        private const int MaxWaitingPerStation = 8;
-        private const float StormSeconds = 25f;
-        private const float BoomSeconds = 60f;
-        private const float BanditWarningSeconds = 10f;
-        private const float BanditLossFraction = 0.3f;
+        private static readonly IComparer<Trade> ByProfitPerTon = new TradeComparer();
 
         private readonly SessionConfig _cfg;
         private readonly Random _rng;
         private readonly PlatformQueue[] _platforms;
         private readonly int[] _held;
+        private readonly int[] _cutHeld; // crates on the wagons the bandits cut off
+        private readonly Trade[] _trades;
         private readonly float[] _pricePhase;
         private readonly Passenger[] _onboard;
         private readonly ArrayStack<Passenger> _passengerPool = new ArrayStack<Passenger>(32);
@@ -84,8 +111,10 @@ namespace IronCaravan.Simulation
             _rng = new Random(config.Seed);
             int stations = config.Stations.Length, cargo = config.Cargo.Length;
             _platforms = new PlatformQueue[stations];
-            for (int i = 0; i < stations; i++) _platforms[i] = new PlatformQueue(MaxWaitingPerStation * 2);
+            for (int i = 0; i < stations; i++) _platforms[i] = new PlatformQueue(16);
             _held = new int[cargo];
+            _cutHeld = new int[cargo];
+            _trades = new Trade[stations * (stations - 1) * cargo];
             _pricePhase = new float[stations * cargo];
             for (int i = 0; i < _pricePhase.Length; i++) _pricePhase[i] = (float)(_rng.NextDouble() * Math.PI * 2.0);
             _onboard = new Passenger[Math.Max(0, config.Seats)];
@@ -99,10 +128,10 @@ namespace IronCaravan.Simulation
 
             if (config.RandomEvents)
             {
-                Schedule(WorldEventKind.VipArrival, Range(20f, 30f));
-                Schedule(WorldEventKind.MarketBoom, Range(30f, 45f));
-                Schedule(WorldEventKind.SaltStorm, Range(50f, 75f));
-                Schedule(WorldEventKind.BanditWarning, Range(70f, 95f));
+                Schedule(WorldEventKind.VipArrival, Range(config.Timings.FirstVip));
+                Schedule(WorldEventKind.MarketBoom, Range(config.Timings.FirstBoom));
+                Schedule(WorldEventKind.SaltStorm, Range(config.Timings.FirstStorm));
+                Schedule(WorldEventKind.BanditWarning, Range(config.Timings.FirstBandits));
             }
         }
 
@@ -127,11 +156,19 @@ namespace IronCaravan.Simulation
         public int Onboard => _onboardCount;
 
         public float StormTimeLeft { get; private set; }
-        public float SpeedFactor => StormTimeLeft > 0f ? 0.55f : 1f;
+        /// <summary>Index into SessionConfig.StormLines, or -1 when the storm covers everything.</summary>
+        public int StormLine { get; private set; } = -1;
+        public bool StormOn(int line) => StormTimeLeft > 0f && (StormLine < 0 || StormLine == line);
         public bool BanditsIncoming { get; private set; }
         public float BanditEta { get; private set; }
         public int BoostStation => _boostTimeLeft > 0f ? _boostStation : -1;
         public int BoostCargo => _boostTimeLeft > 0f ? _boostCargo : -1;
+
+        /// <summary>Capacity of the wagons left on the line after a raid; 0 = the train is whole.</summary>
+        public float CutCapacity { get; private set; }
+        public bool HasCutWagons => CutCapacity > 0f;
+        public int CutCrates { get; private set; }
+        public float LootTimeLeft { get; private set; }
 
         // Run statistics for the end screen.
         public int PassengersDelivered { get; private set; }
@@ -143,6 +180,9 @@ namespace IronCaravan.Simulation
         public CargoType Cargo(int cargo) => _cfg.Cargo[cargo];
         public int Held(int cargo) => _held[cargo];
         public int WaitingAt(int station) => _platforms[station].CountActive();
+
+        /// <summary>The platform line in boarding order, for drawing. Returns the count.</summary>
+        public int CopyWaiting(int station, Passenger[] into) => _platforms[station].CopyLine(into);
 
         public int PassengersFor(int station)
         {
@@ -161,6 +201,12 @@ namespace IronCaravan.Simulation
             if (StormTimeLeft > 0f) StormTimeLeft = Math.Max(0f, StormTimeLeft - deltaTime);
             if (_boostTimeLeft > 0f) _boostTimeLeft = Math.Max(0f, _boostTimeLeft - deltaTime);
             if (BanditsIncoming) BanditEta = Math.Max(0f, BanditEta - deltaTime);
+
+            if (LootTimeLeft > 0f)
+            {
+                LootTimeLeft = Math.Max(0f, LootTimeLeft - deltaTime);
+                if (LootTimeLeft <= 0f) LootCutWagons();
+            }
 
             for (int i = 0; i < _platforms.Length; i++) _platforms[i].Tick(deltaTime);
 
@@ -275,6 +321,27 @@ namespace IronCaravan.Simulation
             return bought;
         }
 
+        /// <summary>
+        /// The most profitable deals on the map right now, best first. Heap-based partial sort:
+        /// O(n log k) over every station pair and cargo, no need to sort them all. Returns how many were written.
+        /// </summary>
+        public int TopTrades(int k, Trade[] result)
+        {
+            int n = 0;
+            for (int from = 0; from < StationCount; from++)
+                for (int to = 0; to < StationCount; to++)
+                {
+                    if (from == to) continue;
+                    for (int c = 0; c < CargoTypeCount; c++)
+                    {
+                        int profit = SellPrice(to, c) - BuyPrice(from, c);
+                        if (profit <= 0) continue;
+                        _trades[n++] = new Trade { From = from, To = to, Cargo = c, Profit = profit, ProfitPerTon = profit / Math.Max(0.1f, _cfg.Cargo[c].Weight) };
+                    }
+                }
+            return Sorting.TopK(_trades, n, k, ByProfitPerTon, result);
+        }
+
         // ---- Upgrades (only while docked) -----------------------------------------------------
         public int ArmoredWagons => _cfg.ArmoredWagons;
         public int WagonsBought { get; private set; }
@@ -290,10 +357,12 @@ namespace IronCaravan.Simulation
             return true;
         }
 
-        public bool BuyArmor()
+        /// <summary>Pays for an armored wagon; the caller couples it into the train.</summary>
+        public bool BuyArmor(float capacity = 0f)
         {
             if (!TrySpend(ArmorCost)) return false;
             _cfg.ArmoredWagons++;
+            _cfg.CargoCapacity += capacity;
             return true;
         }
 
@@ -305,7 +374,11 @@ namespace IronCaravan.Simulation
         }
 
         // ---- Docking & passengers -------------------------------------------------------------
-        public DockReport Dock(int station)
+        /// <summary>
+        /// Stops at a station: arriving passengers pay and leave. With <paramref name="boardNow"/> the platform boards
+        /// at once; without it the caller boards one by one through <see cref="TryBoardNext"/>.
+        /// </summary>
+        public DockReport Dock(int station, bool boardNow = true)
         {
             if ((uint)station >= (uint)StationCount) throw new ArgumentOutOfRangeException(nameof(station));
             DockedStation = station;
@@ -330,22 +403,26 @@ namespace IronCaravan.Simulation
             Gold += report.Fares;
             FaresEarned += report.Fares;
             PassengersDelivered += report.Delivered;
-            report.Boarded = BoardWaiting();
+            if (boardNow) report.Boarded = BoardWaiting();
             return report;
         }
 
         /// <summary>Boards waiting passengers (VIPs first) until the seats are full.</summary>
         public int BoardWaiting()
         {
-            if (!IsDocked) return 0;
             int boarded = 0;
-            var platform = _platforms[DockedStation];
-            while (_onboardCount < _onboard.Length && platform.TryBoard(out var p))
-            {
-                _onboard[_onboardCount++] = p;
-                boarded++;
-            }
+            while (TryBoardNext(out _)) boarded++;
             return boarded;
+        }
+
+        /// <summary>Boards the next passenger in line. False when not docked, full, or nobody is waiting.</summary>
+        public bool TryBoardNext(out Passenger passenger)
+        {
+            passenger = null;
+            if (!IsDocked || _onboardCount >= _onboard.Length) return false;
+            if (!_platforms[DockedStation].TryBoard(out passenger)) return false;
+            _onboard[_onboardCount++] = passenger;
+            return true;
         }
 
         public void Undock() => DockedStation = -1;
@@ -359,7 +436,7 @@ namespace IronCaravan.Simulation
 
         public Passenger SpawnPassenger(int origin, bool vip)
         {
-            if (_platforms[origin].CountActive() >= MaxWaitingPerStation && !vip) return null;
+            if (_platforms[origin].CountActive() >= _cfg.Stations[origin].PlatformCapacity && !vip) return null;
 
             var p = _passengerPool.TryPop(out var pooled) ? pooled : new Passenger();
             p.Id = ++_nextPassengerId;
@@ -379,22 +456,24 @@ namespace IronCaravan.Simulation
             switch (e.Kind)
             {
                 case WorldEventKind.SaltStorm:
-                    StormTimeLeft = StormSeconds;
-                    Say("SALT STORM on the plains! Top speed cut for " + (int)StormSeconds + " s.");
-                    Schedule(WorldEventKind.SaltStorm, Range(60f, 90f));
+                    StormTimeLeft = _cfg.Timings.StormSeconds;
+                    bool local = _cfg.StormLines != null && _cfg.StormLines.Length > 0;
+                    StormLine = local ? _rng.Next(_cfg.StormLines.Length) : -1;
+                    Say("SALT STORM " + (local ? "on the " + _cfg.StormLines[StormLine] + " line" : "on the plains") + "! Trains there are slow for " + (int)_cfg.Timings.StormSeconds + " s. Map: [M]");
+                    Schedule(WorldEventKind.SaltStorm, Range(_cfg.Timings.NextStorm));
                     break;
 
                 case WorldEventKind.BanditWarning:
                     BanditsIncoming = true;
-                    BanditEta = BanditWarningSeconds;
-                    Say("BANDITS sighted near the line! Reach a station within " + (int)BanditWarningSeconds + " s.");
-                    Schedule(WorldEventKind.BanditWave, BanditWarningSeconds);
+                    BanditEta = _cfg.Timings.BanditWarningSeconds;
+                    Say("BANDITS sighted near the line! Reach a station within " + (int)_cfg.Timings.BanditWarningSeconds + " s.");
+                    Schedule(WorldEventKind.BanditWave, _cfg.Timings.BanditWarningSeconds);
                     break;
 
                 case WorldEventKind.BanditWave:
                     BanditsIncoming = false;
-                    Raid();
-                    Schedule(WorldEventKind.BanditWarning, Range(55f, 80f));
+                    if (IsDocked) Say("Station militia drove the bandits off."); // on the open line the train view decides what is cut
+                    Schedule(WorldEventKind.BanditWarning, Range(_cfg.Timings.NextBandits));
                     break;
 
                 case WorldEventKind.VipArrival:
@@ -402,7 +481,7 @@ namespace IronCaravan.Simulation
                     int s = _rng.Next(StationCount);
                     SpawnPassenger(s, true);
                     Say("The GOVERNOR awaits at " + StationName(s) + ". Triple fare!");
-                    Schedule(WorldEventKind.VipArrival, Range(40f, 60f));
+                    Schedule(WorldEventKind.VipArrival, Range(_cfg.Timings.NextVip));
                     break;
                 }
 
@@ -413,9 +492,9 @@ namespace IronCaravan.Simulation
                     int c = wants.Length > 0 ? wants[_rng.Next(wants.Length)] : _rng.Next(CargoTypeCount);
                     _boostStation = s;
                     _boostCargo = c;
-                    _boostTimeLeft = BoomSeconds;
-                    Say("BOOM: " + StationName(s) + " pays double for " + _cfg.Cargo[c].Name + " for " + (int)BoomSeconds + " s!");
-                    Schedule(WorldEventKind.MarketBoom, Range(45f, 70f));
+                    _boostTimeLeft = _cfg.Timings.BoomSeconds;
+                    Say("BOOM: " + StationName(s) + " pays double for " + _cfg.Cargo[c].Name + " for " + (int)_cfg.Timings.BoomSeconds + " s!");
+                    Schedule(WorldEventKind.MarketBoom, Range(_cfg.Timings.NextBoom));
                     break;
                 }
             }
@@ -423,29 +502,53 @@ namespace IronCaravan.Simulation
             EventFired?.Invoke(e.Kind);
         }
 
-        private void Raid()
+        /// <summary>
+        /// Bandits cut off wagons with this much capacity. Their share of the crates stays on them until
+        /// <see cref="RecoupleWagons"/>, or is lost when the loot timer runs out.
+        /// </summary>
+        public void CutWagons(float capacity)
         {
-            if (IsDocked)
-            {
-                Say("Station militia drove the bandits off. Cargo safe.");
-                return;
-            }
-
-            float fraction = BanditLossFraction / (1 + _cfg.ArmoredWagons);
-            int lost = 0;
+            if (HasCutWagons || capacity <= 0f) return;
+            float share = Math.Min(1f, capacity / Math.Max(1f, _cfg.CargoCapacity));
             for (int c = 0; c < _held.Length; c++)
             {
-                int n = (int)Math.Ceiling(_held[c] * fraction);
-                if (n <= 0) continue;
+                int n = (int)Math.Round(_held[c] * share);
+                _cutHeld[c] = n;
+                CutCrates += n;
                 RemoveCrates(c, n);
-                lost += n;
             }
-            CratesLost += lost;
-            Say(lost > 0 ? "RAID! Bandits made off with " + lost + " crates." : "Bandits found empty wagons and rode off.");
+            CutCapacity = capacity;
+            _cfg.CargoCapacity -= capacity;
+            LootTimeLeft = _cfg.Timings.LootSeconds;
+            Say("BANDITS cut your train! " + CutCrates + " crates are on the lost wagons. Back up with [S] or rewind with [R].");
         }
 
-        /// <summary>Forces a raid now. Used by tests and debug tools.</summary>
-        public void DebugRaid() => Raid();
+        /// <summary>The lost wagons are back on the train, with whatever is still on them. Returns the crates saved.</summary>
+        public int RecoupleWagons()
+        {
+            if (!HasCutWagons) return 0;
+            int saved = CutCrates;
+            for (int c = 0; c < _held.Length; c++)
+            {
+                _held[c] += _cutHeld[c];
+                CargoWeight += _cutHeld[c] * _cfg.Cargo[c].Weight;
+                _cutHeld[c] = 0;
+            }
+            _cfg.CargoCapacity += CutCapacity;
+            CutCapacity = 0f;
+            CutCrates = 0;
+            LootTimeLeft = 0f;
+            Say("Wagons recoupled. " + saved + " crates are back on board.");
+            return saved;
+        }
+
+        private void LootCutWagons()
+        {
+            for (int c = 0; c < _cutHeld.Length; c++) _cutHeld[c] = 0;
+            CratesLost += CutCrates;
+            Say("Bandits emptied the lost wagons: " + CutCrates + " crates gone. The wagons still wait on the line.");
+            CutCrates = 0;
+        }
 
         private void RemoveCrates(int cargo, int n)
         {
@@ -458,12 +561,18 @@ namespace IronCaravan.Simulation
 
         private void Say(string message) => Telegraph?.Invoke(message);
 
+        private float Range(in TimeRange range) => Range(range.Min, range.Max);
         private float Range(float min, float max) => min + (float)_rng.NextDouble() * (max - min);
 
         private static bool Contains(int[] values, int value)
         {
             for (int i = 0; i < values.Length; i++) if (values[i] == value) return true;
             return false;
+        }
+
+        private sealed class TradeComparer : IComparer<Trade>
+        {
+            public int Compare(Trade x, Trade y) => x.ProfitPerTon.CompareTo(y.ProfitPerTon);
         }
     }
 }

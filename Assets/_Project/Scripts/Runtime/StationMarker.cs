@@ -2,12 +2,14 @@ using UnityEngine;
 
 namespace IronCaravan.Runtime
 {
-    /// <summary>A station on the line: its trade profile and the platform visuals (waiting figures, signal lamp).</summary>
+    /// <summary>A station on the line: its trade profile and the platform visuals (signal lamp, boarding camera spot).</summary>
     public sealed class StationMarker : MonoBehaviour
     {
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int EmissionId = Shader.PropertyToID("_EmissionColor");
 
+        [Tooltip("Town data. The fields below are only used when this is empty.")]
+        [SerializeField] private StationDefinition definition;
         [SerializeField] private string displayName = "Station";
         [SerializeField] private CargoDefinition[] produces;
         [SerializeField] private CargoDefinition[] demands;
@@ -15,22 +17,52 @@ namespace IronCaravan.Runtime
         [SerializeField] private Renderer signalLamp;
 
         private MaterialPropertyBlock _block;
-        private int _shownWaiting = -1;
         private int _lampState = -1;
+        private PlatformView _platform;
 
-        public string DisplayName => displayName;
-        public CargoDefinition[] Produces => produces;
-        public CargoDefinition[] Demands => demands;
+        public string DisplayName => definition != null ? definition.DisplayName : displayName;
+        public CargoDefinition[] Produces => definition != null ? definition.Produces : produces;
+        public CargoDefinition[] Demands => definition != null ? definition.Demands : demands;
+        public int PlatformCapacity => definition != null ? definition.PlatformCapacity : 8;
 
-        /// <summary>Where the platform sits along the track, set by the game manager at start.</summary>
+        /// <summary>Where the platform sits on the loop with every switch straight; set once by the game manager.</summary>
+        public float MainDistance { get; set; }
+
+        /// <summary>Where it sits along the current route.</summary>
         public float TrackDistance { get; set; }
 
-        public void ShowWaiting(int count)
+        /// <summary>False while a switch sends trains past this town.</summary>
+        public bool Reachable { get; set; } = true;
+
+        private static Material _signMaterial;
+
+        /// <summary>The built-in text material shows through everything, both faces of the board at once; swap it.</summary>
+        private void Start()
         {
-            if (waitingFigures == null || count == _shownWaiting) return;
-            _shownWaiting = count;
-            for (int i = 0; i < waitingFigures.Length; i++)
-                if (waitingFigures[i] != null) waitingFigures[i].SetActive(i < count);
+            foreach (var sign in GetComponentsInChildren<TextMesh>())
+            {
+                if (_signMaterial == null)
+                {
+                    var shader = Resources.Load<Shader>("UI/SignText");
+                    if (shader == null || sign.font == null) return;
+                    _signMaterial = new Material(shader) { mainTexture = sign.font.material.mainTexture };
+                }
+                sign.GetComponent<MeshRenderer>().sharedMaterial = _signMaterial;
+            }
+        }
+
+        /// <summary>The visible line on this platform. Built on first use from the figures placed in the scene.</summary>
+        public PlatformView Platform
+        {
+            get
+            {
+                if (_platform == null)
+                {
+                    _platform = gameObject.AddComponent<PlatformView>();
+                    _platform.Build(waitingFigures);
+                }
+                return _platform;
+            }
         }
 
         /// <summary>0 = idle (amber), 1 = next stop (green), 2 = price boom (magenta).</summary>

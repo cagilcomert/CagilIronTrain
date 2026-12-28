@@ -6,7 +6,7 @@ namespace IronCaravan.Runtime
     public static class SoundKit
     {
         private const int Rate = 44100;
-        private static AudioClip _chuff, _click, _coin, _alarm, _whistle;
+        private static AudioClip _chuff, _click, _coin, _alarm, _whistle, _clank;
 
         public static AudioClip Chuff => _chuff ??= Make("chuff", 0.18f, (t, n) => Noise() * Mathf.Exp(-t * 26f) * 0.8f);
         public static AudioClip Click => _click ??= Make("click", 0.05f, (t, n) => Mathf.Sin(t * 2f * Mathf.PI * 1400f) * Mathf.Exp(-t * 90f) * 0.5f);
@@ -22,6 +22,9 @@ namespace IronCaravan.Runtime
             float gate = (int)(t * 6f) % 2 == 0 ? 1f : 0f;
             return Mathf.Sign(Mathf.Sin(t * 2f * Mathf.PI * 520f)) * gate * 0.18f * (1f - t / 0.9f);
         });
+
+        public static AudioClip Clank => _clank ??= Make("clank", 0.5f, (t, n) =>
+            (Mathf.Sin(t * 2f * Mathf.PI * 310f) + 0.7f * Mathf.Sin(t * 2f * Mathf.PI * 823f) + Noise() * 0.8f * Mathf.Exp(-t * 40f)) * Mathf.Exp(-t * 11f) * 0.4f);
 
         public static AudioClip Whistle => _whistle ??= Make("whistle", 1.1f, (t, n) =>
         {

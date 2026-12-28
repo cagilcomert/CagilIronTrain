@@ -1,0 +1,18 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b8735495d873d4340bfec4f8354012ad, type: 3}
+  m_Name: Wave_1
+  m_EditorClassIdentifier: Game.Runtime::IronCaravan.Runtime.WaveDefinition
+  banditPrefab: {fileID: 7964213476323740122, guid: dbfe4288ff6e56846b4a051baff594a5, type: 3}
+  count: 2
+  spawnInterval: 0.5
+  delayBeforeWave: 0
