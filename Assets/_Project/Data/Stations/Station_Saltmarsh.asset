@@ -1,0 +1,23 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f5356c3e2d3e36045bdcfd435394a28d, type: 3}
+  m_Name: Station_Saltmarsh
+  m_EditorClassIdentifier: Game.Runtime::IronCaravan.Runtime.StationDefinition
+  stationId: 3
+  displayName: Saltmarsh
+  platformCapacity: 8
+  produces:
+  - {fileID: 11400000, guid: a7b4178e7d30d2b48b31494aaf3706fd, type: 2}
+  - {fileID: 11400000, guid: d6c890335d6bc1f408c2e37f9f107fa8, type: 2}
+  demands:
+  - {fileID: 11400000, guid: 585c7a3cdb7a71a42b9a027bfb714306, type: 2}
+  - {fileID: 11400000, guid: d606b882d7848ce4f807637dd4b60ba3, type: 2}

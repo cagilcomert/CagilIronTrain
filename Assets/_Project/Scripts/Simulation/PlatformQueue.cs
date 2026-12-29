@@ -62,6 +62,35 @@ namespace IronCaravan.Simulation
             return active;
         }
 
+        /// <summary>
+        /// Writes the line in boarding order (VIPs by rank, then first come first served) without changing it.
+        /// Returns how many were written. VIPs: insertion sort, O(v^2) with v tiny; the rest O(n). Zero allocation.
+        /// </summary>
+        public int CopyLine(Passenger[] into)
+        {
+            int n = 0;
+            for (int i = 0; i < _vip.Count && n < into.Length; i++)
+            {
+                var vip = _vip.ItemAt(i);
+                int j = n - 1;
+                while (j >= 0 && BoardsBefore(vip, into[j]))
+                {
+                    into[j + 1] = into[j];
+                    j--;
+                }
+                into[j + 1] = vip;
+                n++;
+            }
+
+            for (int i = 0; i < _line.Count && n < into.Length; i++)
+                if (!_line[i].Cancelled) into[n++] = _line[i];
+            return n;
+        }
+
+        // Ids grow with arrival, so equal ranks keep arrival order, exactly like the heap.
+        private static bool BoardsBefore(Passenger a, Passenger b) =>
+            a.VipRank != b.VipRank ? a.VipRank < b.VipRank : a.Id < b.Id;
+
         public void Clear()
         {
             _line.Clear();

@@ -68,6 +68,13 @@ namespace IronCaravan.Collections
             return _heap[0].Item;
         }
 
+        /// <summary>Item in internal heap slot <paramref name="index"/>: slot 0 is the minimum, the rest are NOT sorted. O(1).</summary>
+        public TItem ItemAt(int index)
+        {
+            if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+            return _heap[index].Item;
+        }
+
         public TPriority PeekPriority()
         {
             if (_count == 0) throw new InvalidOperationException("Heap is empty.");

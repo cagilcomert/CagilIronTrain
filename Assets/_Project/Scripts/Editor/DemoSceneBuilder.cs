@@ -7,8 +7,8 @@ namespace IronCaravan.EditorTools
 {
     /// <summary>
     /// Iron Caravan / Build Demo Scene: builds every asset the game needs (wagon prefabs, wagon and
-    /// cargo definitions, materials) and a complete playable scene: desert loop line, four trading
-    /// towns, scenery, lighting, chase camera, game manager and UI.
+    /// cargo definitions, town and bandit wave definitions, materials) and a complete playable scene: desert loop
+    /// line with two side lines, four trading towns, scenery, lighting, chase camera, game manager and UI.
     /// Safe to run again: assets are overwritten, the scene is rebuilt from scratch.
     /// </summary>
     public static class DemoSceneBuilder
@@ -17,6 +17,7 @@ namespace IronCaravan.EditorTools
         private const string MaterialDir = "Assets/_Project/Art/Materials/";
         private const string PrefabDir = "Assets/_Project/Prefabs/";
         private const string WagonPrefabDir = "Assets/_Project/Prefabs/Wagons/";
+        private const string RunSettingsPath = "Assets/_Project/Data/RunSettings.asset";
         private const string DataDir = "Assets/_Project/Data/";
         private const string CargoDir = "Assets/_Project/Data/Cargo/";
         private const string ScenePath = "Assets/_Project/Scenes/IronCaravanDemo.unity";
@@ -26,6 +27,33 @@ namespace IronCaravan.EditorTools
         private const float WagonGap = 0.35f;
         private const float TrackRx = 62f, TrackRz = 36f;
         private const int TrackPoints = 72;
+        private const float TrackStart = 270f;    // angle of waypoint 0: the first town, so no side line crosses the seam
+        private const int BranchWaypoints = 14;
+        private const string StationDir = "Assets/_Project/Data/Stations/";
+        private const string WaveDir = "Assets/_Project/Data/Waves/";
+
+        private struct BranchSpec
+        {
+            public string Name;
+            public float From, To; // angles where the side line leaves and joins the loop, multiples of 5
+            public float Reach;    // how long it keeps the direction of the loop at both ends, share of its span
+            public float Speed;    // share of the normal top speed its rails allow
+
+            public BranchSpec(string name, float from, float to, float reach, float speed) { Name = name; From = from; To = to; Reach = reach; Speed = speed; }
+        }
+
+        // In order along the loop from TrackStart. The first has old, slow rails, so it only pays off
+        // when a storm sits on the main line; the second is a real shortcut, closed until the canyon puzzle is solved.
+        private static readonly BranchSpec[] Branches =
+        {
+            new BranchSpec("Oasis Line", 300f, 30f, 0.3f, 0.75f), // past Dustwater
+            new BranchSpec("Canyon Line", 120f, 220f, 0.2f, 1f), // past Saltmarsh
+        };
+
+        /// <summary>One bandit wave: riders, seconds between them, seconds before the wave starts.</summary>
+        private static readonly (int Count, float Interval, float Delay)[] Waves = { (2, 0.5f, 0f), (3, 0.4f, 2f) };
+
+        private static readonly System.Collections.Generic.List<Vector3> _branchPoints = new System.Collections.Generic.List<Vector3>();
 
         private struct WagonSpec
         {
@@ -48,7 +76,7 @@ namespace IronCaravan.EditorTools
             new WagonSpec("train-carriage-container-red", "Red Container", WagonKind.Cargo, 12f, 25),
             new WagonSpec("train-carriage-tank", "Tanker", WagonKind.Tanker, 18f, 30),
             new WagonSpec("train-carriage-container-blue", "Blue Container", WagonKind.Cargo, 12f, 25),
-            new WagonSpec("train-carriage-box", "Armored Box", WagonKind.Armored, 22f, 35),
+            new WagonSpec("train-carriage-box", "Armored Box", WagonKind.Armored, 22f, 10),
             new WagonSpec("train-carriage-flatbed-wood", "Timber Flat", WagonKind.Cargo, 10f, 30),
         };
         private const int StartingWagonCount = 2;
@@ -102,13 +130,16 @@ namespace IronCaravan.EditorTools
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
             EnsureFolder("Assets/_Project/Art", "Materials");
             EnsureFolder("Assets/_Project/Data", "Cargo");
+            EnsureFolder("Assets/_Project/Data", "Stations");
+            EnsureFolder("Assets/_Project/Data", "Waves");
 
             var definitions = new WagonDefinition[Wagons.Length];
+            MakeWagonBases();
             float wagonLength = 0f;
             for (int i = 0; i < Wagons.Length; i++)
             {
                 var spec = Wagons[i];
-                var prefab = MakeModelPrefab(spec.Model, WagonPrefabDir + spec.Model + ".prefab", out float length);
+                var prefab = MakeModelPrefab(spec.Model, WagonPrefabDir + spec.Model + ".prefab", out float length, WagonBasePath(spec.Kind));
                 if (prefab == null) return;
                 wagonLength = Mathf.Max(wagonLength, length);
                 definitions[i] = MakeDefinition(i + 1, spec, prefab);
@@ -191,7 +222,9 @@ namespace IronCaravan.EditorTools
             // Towns.
             var stationRoot = new GameObject("Stations").transform;
             var stations = new StationMarker[Towns.Length];
-            for (int i = 0; i < Towns.Length; i++) stations[i] = BuildStation(Towns[i], cargo, track, stationRoot);
+            var towns = new StationDefinition[Towns.Length];
+            for (int i = 0; i < Towns.Length; i++) towns[i] = MakeStation(i, Towns[i], cargo);
+            for (int i = 0; i < Towns.Length; i++) stations[i] = BuildStation(Towns[i], towns[i], track, stationRoot);
 
             BuildScenery(world, stations);
 
@@ -204,6 +237,17 @@ namespace IronCaravan.EditorTools
                 so.FindProperty("train").objectReferenceValue = train;
             });
             var telegraph = systems.AddComponent<TelegraphFeed>();
+
+            var waves = MakeWaves(MakeBanditPrefab());
+            var bandits = systems.AddComponent<BanditRaid>();
+            Set(bandits, so =>
+            {
+                so.FindProperty("track").objectReferenceValue = track;
+                so.FindProperty("train").objectReferenceValue = train;
+                var list = so.FindProperty("waves");
+                list.arraySize = waves.Length;
+                for (int i = 0; i < waves.Length; i++) list.GetArrayElementAtIndex(i).objectReferenceValue = waves[i];
+            });
 
             // Light and camera.
             var sun = Object.FindAnyObjectByType<Light>();
@@ -243,6 +287,8 @@ namespace IronCaravan.EditorTools
             var uiGo = new GameObject("UI", typeof(RectTransform));
             var ui = uiGo.AddComponent<GameUI>();
 
+            // Created once with the default numbers; later builds keep whatever the designer changed.
+            var settings = LoadOrCreate<RunSettings>(RunSettingsPath);
             var gameGo = new GameObject("Game");
             var game = gameGo.AddComponent<GameManager>();
             Set(game, so =>
@@ -252,10 +298,12 @@ namespace IronCaravan.EditorTools
                 so.FindProperty("train").objectReferenceValue = train;
                 so.FindProperty("track").objectReferenceValue = track;
                 so.FindProperty("compass").objectReferenceValue = recorder;
+                so.FindProperty("bandits").objectReferenceValue = bandits;
                 so.FindProperty("telegraph").objectReferenceValue = telegraph;
                 so.FindProperty("cameraRig").objectReferenceValue = rig;
                 so.FindProperty("ui").objectReferenceValue = ui;
                 so.FindProperty("sun").objectReferenceValue = sun;
+                so.FindProperty("settings").objectReferenceValue = settings;
                 so.FindProperty("dayLength").floatValue = 300f;
                 so.FindProperty("startGold").intValue = 300;
                 so.FindProperty("goalGold").intValue = 4000;
@@ -288,12 +336,55 @@ namespace IronCaravan.EditorTools
             {
                 var wp = new GameObject("WP" + i).transform;
                 wp.SetParent(wpRoot, false);
-                wp.position = Ellipse(i * 360f / TrackPoints, 1f);
+                wp.position = Ellipse(TrackStart + i * 360f / TrackPoints, 1f);
                 points[i] = wp;
+            }
+
+            // Side lines: a smooth curve that leaves and joins along the direction of the loop.
+            _branchPoints.Clear();
+            var branchPoints = new Transform[Branches.Length][];
+            var branchRails = new GameObject[Branches.Length];
+            for (int b = 0; b < Branches.Length; b++)
+            {
+                var root = new GameObject(Branches[b].Name).transform;
+                root.SetParent(trackGo.transform, false);
+                var rails = new GameObject("Rails").transform;
+                rails.SetParent(root, false);
+                branchRails[b] = rails.gameObject;
+                branchPoints[b] = new Transform[BranchWaypoints];
+                Vector3 previous = BranchCurve(Branches[b], 0f);
+                for (int i = 0; i <= BranchWaypoints; i++)
+                {
+                    var p = BranchCurve(Branches[b], (i + 1f) / (BranchWaypoints + 1f));
+                    LayRails(railModel, rails, previous, p);
+                    _branchPoints.Add(p);
+                    if (i < BranchWaypoints)
+                    {
+                        var wp = new GameObject("WP" + i).transform;
+                        wp.SetParent(root, false);
+                        wp.position = p;
+                        branchPoints[b][i] = wp;
+                    }
+                    previous = p;
+                }
             }
 
             Set(track, so =>
             {
+                var side = so.FindProperty("branches");
+                side.arraySize = Branches.Length;
+                for (int b = 0; b < Branches.Length; b++)
+                {
+                    var item = side.GetArrayElementAtIndex(b);
+                    item.FindPropertyRelative("Name").stringValue = Branches[b].Name;
+                    item.FindPropertyRelative("Speed").floatValue = Branches[b].Speed;
+                    item.FindPropertyRelative("From").intValue = PointIndex(Branches[b].From);
+                    item.FindPropertyRelative("To").intValue = PointIndex(Branches[b].To);
+                    item.FindPropertyRelative("Rails").objectReferenceValue = branchRails[b];
+                    var list = item.FindPropertyRelative("Waypoints");
+                    list.arraySize = BranchWaypoints;
+                    for (int i = 0; i < BranchWaypoints; i++) list.GetArrayElementAtIndex(i).objectReferenceValue = branchPoints[b][i];
+                }
                 var arr = so.FindProperty("waypoints");
                 arr.arraySize = TrackPoints;
                 for (int i = 0; i < TrackPoints; i++) arr.GetArrayElementAtIndex(i).objectReferenceValue = points[i];
@@ -332,6 +423,29 @@ namespace IronCaravan.EditorTools
             return track;
         }
 
+        private static int PointIndex(float angle) => Mathf.RoundToInt(Mathf.Repeat(angle - TrackStart, 360f) / 360f * TrackPoints);
+
+        /// <summary>Cubic Bezier between two points of the loop, tangent to it at both ends.</summary>
+        private static Vector3 BranchCurve(BranchSpec branch, float t)
+        {
+            Vector3 a = Ellipse(branch.From, 1f), d = Ellipse(branch.To, 1f);
+            float reach = Vector3.Distance(a, d) * branch.Reach;
+            Vector3 b = a + (Ellipse(branch.From + 1f, 1f) - a).normalized * reach;
+            Vector3 c = d - (d - Ellipse(branch.To - 1f, 1f)).normalized * reach;
+            float u = 1f - t;
+            return u * u * u * a + 3f * u * u * t * b + 3f * u * t * t * c + t * t * t * d;
+        }
+
+        private static void LayRails(GameObject railModel, Transform parent, Vector3 from, Vector3 to)
+        {
+            var dir = to - from;
+            if (dir.sqrMagnitude < 1e-6f) return;
+            var rail = (GameObject)PrefabUtility.InstantiatePrefab(railModel, parent);
+            rail.transform.position = from;
+            rail.transform.rotation = Quaternion.LookRotation(dir);
+            rail.transform.localScale = new Vector3(1f, 1f, dir.magnitude / RailPieceLength);
+        }
+
         private static bool NearTown(float angle, float degrees)
         {
             for (int i = 0; i < Towns.Length; i++)
@@ -353,7 +467,7 @@ namespace IronCaravan.EditorTools
         }
 
         // ---- Stations -------------------------------------------------------------------------
-        private static StationMarker BuildStation(TownSpec town, CargoDefinition[] cargo, TrackPath track, Transform parent)
+        private static StationMarker BuildStation(TownSpec town, StationDefinition definition, TrackPath track, Transform parent)
         {
             float distance = track.ClosestDistance(Ellipse(town.Angle, 1f));
             track.Evaluate(distance, out var pos, out var forward);
@@ -431,9 +545,8 @@ namespace IronCaravan.EditorTools
             var marker = root.gameObject.AddComponent<StationMarker>();
             Set(marker, so =>
             {
+                so.FindProperty("definition").objectReferenceValue = definition;
                 so.FindProperty("displayName").stringValue = town.Name;
-                Fill(so.FindProperty("produces"), town.Produces, cargo);
-                Fill(so.FindProperty("demands"), town.Demands, cargo);
                 var w = so.FindProperty("waitingFigures");
                 w.arraySize = figures.Length;
                 for (int i = 0; i < figures.Length; i++) w.GetArrayElementAtIndex(i).objectReferenceValue = figures[i];
@@ -538,6 +651,8 @@ namespace IronCaravan.EditorTools
                 float r = LoopRadius(p);
                 if (r > 0.86f && r < 1.22f) continue;
                 bool clear = true;
+                foreach (var rail in _branchPoints)
+                    if ((rail - p).sqrMagnitude < 6f * 6f) { clear = false; break; }
                 for (int i = 0; i < stations.Length && clear; i++)
                     clear = (stations[i].transform.position - p).sqrMagnitude > 26f * 26f;
                 if (clear) return p;
@@ -629,8 +744,104 @@ namespace IronCaravan.EditorTools
             return def;
         }
 
-        /// <summary>Wraps a model in a root (pivot centred, raised onto the rail) and saves it as a prefab.</summary>
-        private static GameObject MakeModelPrefab(string model, string path, out float length)
+        private static StationDefinition MakeStation(int id, TownSpec town, CargoDefinition[] cargo)
+        {
+            var def = LoadOrCreate<StationDefinition>(StationDir + "Station_" + town.Name.Replace(" ", "") + ".asset");
+            Set(def, so =>
+            {
+                so.FindProperty("stationId").intValue = id;
+                so.FindProperty("displayName").stringValue = town.Name;
+                so.FindProperty("platformCapacity").intValue = 8;
+                Fill(so.FindProperty("produces"), town.Produces, cargo);
+                Fill(so.FindProperty("demands"), town.Demands, cargo);
+            });
+            EditorUtility.SetDirty(def);
+            return def;
+        }
+
+        private static WaveDefinition[] MakeWaves(GameObject bandit)
+        {
+            var result = new WaveDefinition[Waves.Length];
+            for (int i = 0; i < result.Length; i++)
+            {
+                var wave = Waves[i];
+                result[i] = LoadOrCreate<WaveDefinition>(WaveDir + "Wave_" + (i + 1) + ".asset");
+                Set(result[i], so =>
+                {
+                    so.FindProperty("banditPrefab").objectReferenceValue = bandit;
+                    so.FindProperty("count").intValue = wave.Count;
+                    so.FindProperty("spawnInterval").floatValue = wave.Interval;
+                    so.FindProperty("delayBeforeWave").floatValue = wave.Delay;
+                });
+                EditorUtility.SetDirty(result[i]);
+            }
+            return result;
+        }
+
+        private static T LoadOrCreate<T>(string path) where T : ScriptableObject
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<T>(path);
+            if (asset != null) return asset;
+            asset = ScriptableObject.CreateInstance<T>();
+            AssetDatabase.CreateAsset(asset, path);
+            return asset;
+        }
+
+        /// <summary>A masked rider on a horse, from primitives like the passengers.</summary>
+        private static GameObject MakeBanditPrefab()
+        {
+            var root = new GameObject("Bandit").transform;
+            Prim(PrimitiveType.Capsule, "Horse", root, new Vector3(0f, 1.05f, 0f), new Vector3(0.6f, 0.85f, 0.65f), _woodDark).transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            Prim(PrimitiveType.Cube, "Neck", root, new Vector3(0f, 1.6f, 0.75f), new Vector3(0.28f, 0.8f, 0.32f), _woodDark).transform.localRotation = Quaternion.Euler(30f, 0f, 0f);
+            Prim(PrimitiveType.Cube, "Muzzle", root, new Vector3(0f, 1.9f, 1.1f), new Vector3(0.26f, 0.28f, 0.6f), _woodDark);
+            for (int i = 0; i < 4; i++)
+                Prim(PrimitiveType.Cylinder, "Leg", root, new Vector3(i % 2 == 0 ? -0.2f : 0.2f, 0.4f, i < 2 ? -0.55f : 0.55f), new Vector3(0.14f, 0.4f, 0.14f), _woodDark);
+            Prim(PrimitiveType.Capsule, "Rider", root, new Vector3(0f, 1.95f, -0.1f), new Vector3(0.45f, 0.5f, 0.4f), _metal);
+            Prim(PrimitiveType.Sphere, "Head", root, new Vector3(0f, 2.6f, -0.1f), Vector3.one * 0.34f, _plaster);
+            Prim(PrimitiveType.Cube, "Scarf", root, new Vector3(0f, 2.52f, 0.02f), new Vector3(0.36f, 0.16f, 0.28f), _vip);
+            Prim(PrimitiveType.Cylinder, "Hat", root, new Vector3(0f, 2.76f, -0.1f), new Vector3(0.62f, 0.04f, 0.62f), _metal);
+            Prim(PrimitiveType.Cylinder, "HatTop", root, new Vector3(0f, 2.87f, -0.1f), new Vector3(0.32f, 0.11f, 0.32f), _metal);
+            foreach (Transform part in root) SetStatic(part.gameObject, false);
+
+            var prefab = PrefabUtility.SaveAsPrefabAsset(root.gameObject, PrefabDir + "Bandit.prefab");
+            Object.DestroyImmediate(root.gameObject);
+            return prefab;
+        }
+
+        private static string WagonBasePath(WagonKind kind) => PrefabDir + "Wagon_" + kind + ".prefab";
+
+        /// <summary>
+        /// Wagon_Base holds what every wagon shares. Wagon_Cargo, Wagon_Tanker and Wagon_Armored are variants of it that
+        /// only override numbers, and each finished wagon is a variant of its kind that only adds a model.
+        /// </summary>
+        private static void MakeWagonBases()
+        {
+            string basePath = PrefabDir + "Wagon_Base.prefab";
+            var root = new GameObject("Wagon_Base");
+            var model = new GameObject("Model").transform;
+            model.SetParent(root.transform, false);
+            Set(root.AddComponent<WagonSway>(), so => so.FindProperty("model").objectReferenceValue = model);
+            var basePrefab = PrefabUtility.SaveAsPrefabAsset(root, basePath);
+            Object.DestroyImmediate(root);
+
+            MakeWagonKind(basePrefab, WagonKind.Cargo, 1.2f);
+            MakeWagonKind(basePrefab, WagonKind.Tanker, 1.8f);  // the load sloshes
+            MakeWagonKind(basePrefab, WagonKind.Armored, 0.5f); // too heavy to rock much
+        }
+
+        private static void MakeWagonKind(GameObject basePrefab, WagonKind kind, float sway)
+        {
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(basePrefab);
+            Set(instance.GetComponent<WagonSway>(), so => so.FindProperty("degrees").floatValue = sway);
+            PrefabUtility.SaveAsPrefabAsset(instance, WagonBasePath(kind)); // saving an instance makes a variant
+            Object.DestroyImmediate(instance);
+        }
+
+        /// <summary>
+        /// Wraps a model in a root (pivot centred, raised onto the rail) and saves it as a prefab;
+        /// with <paramref name="basePath"/> it becomes a variant of that prefab, with the model under its Model child.
+        /// </summary>
+        private static GameObject MakeModelPrefab(string model, string path, out float length, string basePath = null)
         {
             length = 0f;
             var source = AssetDatabase.LoadAssetAtPath<GameObject>(ModelDir + model + ".fbx");
@@ -640,8 +851,20 @@ namespace IronCaravan.EditorTools
                 return null;
             }
 
-            var root = new GameObject(model);
-            var view = (GameObject)PrefabUtility.InstantiatePrefab(source, root.transform);
+            GameObject root;
+            Transform holder;
+            if (basePath == null)
+            {
+                root = new GameObject(model);
+                holder = root.transform;
+            }
+            else
+            {
+                root = (GameObject)PrefabUtility.InstantiatePrefab(AssetDatabase.LoadAssetAtPath<GameObject>(basePath));
+                root.name = model;
+                holder = root.transform.Find("Model");
+            }
+            var view = (GameObject)PrefabUtility.InstantiatePrefab(source, holder);
             view.transform.localPosition = new Vector3(0f, RailHeight, 0f);
 
             var renderers = root.GetComponentsInChildren<Renderer>();

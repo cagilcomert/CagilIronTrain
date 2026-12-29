@@ -1,44 +1,77 @@
 %YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
---- !u!1 &2752755186577707773
-GameObject:
+--- !u!1001 &3284333049821723331
+PrefabInstance:
   m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  serializedVersion: 6
-  m_Component:
-  - component: {fileID: 1716057566131233946}
-  m_Layer: 0
-  m_Name: train-carriage-container-blue
-  m_TagString: Untagged
-  m_Icon: {fileID: 0}
-  m_NavMeshLayer: 0
-  m_StaticEditorFlags: 0
-  m_IsActive: 1
---- !u!4 &1716057566131233946
-Transform:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 2752755186577707773}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
-  m_ConstrainProportionsScale: 0
-  m_Children:
-  - {fileID: 4408574490545581939}
-  m_Father: {fileID: 0}
-  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+  m_Modification:
+    serializedVersion: 3
+    m_TransformParent: {fileID: 0}
+    m_Modifications:
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalPosition.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalPosition.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalPosition.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalRotation.w
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalRotation.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalRotation.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalRotation.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.x
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.y
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2152456558847958202, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_LocalEulerAnglesHint.z
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 4671431591136124873, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      propertyPath: m_Name
+      value: train-carriage-container-blue
+      objectReference: {fileID: 0}
+    m_RemovedComponents: []
+    m_RemovedGameObjects: []
+    m_AddedGameObjects:
+    - targetCorrespondingSourceObject: {fileID: 7753451517084816027, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 4408574490545581939}
+    m_AddedComponents: []
+  m_SourcePrefab: {fileID: 100100000, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+--- !u!4 &5047832124954978392 stripped
+Transform:
+  m_CorrespondingSourceObject: {fileID: 7753451517084816027, guid: ccf771ef34bbe6d449ea64067fbc7145, type: 3}
+  m_PrefabInstance: {fileID: 3284333049821723331}
+  m_PrefabAsset: {fileID: 0}
 --- !u!1001 &4225746825361754264
 PrefabInstance:
   m_ObjectHideFlags: 0
   serializedVersion: 2
   m_Modification:
     serializedVersion: 3
-    m_TransformParent: {fileID: 1716057566131233946}
+    m_TransformParent: {fileID: 5047832124954978392}
     m_Modifications:
     - target: {fileID: -8679921383154817045, guid: 8358dedf1ff6c694f98572093076dca3, type: 3}
       propertyPath: m_LocalPosition.x

@@ -6,7 +6,7 @@ namespace IronCaravan.Runtime
     [DefaultExecutionOrder(100)]
     public sealed class ChaseCamera : MonoBehaviour
     {
-        public enum Mode { Orbit, Chase, Overview }
+        public enum Mode { Orbit, Chase, Overview, Station }
 
         [SerializeField] private Transform target;
         [SerializeField] private Vector3 chaseOffset = new Vector3(0f, 6.5f, -12f);
@@ -22,6 +22,7 @@ namespace IronCaravan.Runtime
         private Vector3 _velocity;
         private float _orbitAngle;
         private float _shake;
+        private Vector3 _stationPosition, _stationLook;
 
         public Mode CurrentMode { get; private set; } = Mode.Orbit;
 
@@ -34,6 +35,14 @@ namespace IronCaravan.Runtime
             Desired(out var position, out var look);
             _transform.SetPositionAndRotation(position, Quaternion.LookRotation(look - position));
             _velocity = Vector3.zero;
+        }
+
+        /// <summary>Cuts to a fixed view of a platform while passengers board.</summary>
+        public void ShowStation(Vector3 position, Vector3 look)
+        {
+            _stationPosition = position;
+            _stationLook = look;
+            SetMode(Mode.Station, true);
         }
 
         public void ToggleOverview() => SetMode(CurrentMode == Mode.Overview ? Mode.Chase : Mode.Overview);
@@ -64,6 +73,13 @@ namespace IronCaravan.Runtime
             {
                 position = target.TransformPoint(chaseOffset);
                 look = target.position + target.forward * lookAhead + Vector3.up;
+                return;
+            }
+
+            if (CurrentMode == Mode.Station)
+            {
+                position = _stationPosition;
+                look = _stationLook;
                 return;
             }
 

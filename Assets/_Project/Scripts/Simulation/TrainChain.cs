@@ -12,6 +12,7 @@ namespace IronCaravan.Simulation
         public float Load;
         public float Mass;
         public int Capacity;
+        public bool Armored;
     }
 
     /// <summary>
@@ -20,6 +21,9 @@ namespace IronCaravan.Simulation
     /// </summary>
     public sealed class TrainChain
     {
+        /// <summary>Auto-Arrange order: big wagons first, so a cut near the tail costs less. Equal wagons keep their order.</summary>
+        public static readonly IComparer<WagonState> BiggestFirst = new CapacityDescending();
+
         private readonly DoublyLinkedList<WagonState> _chain;
 
         public TrainChain() { _chain = new DoublyLinkedList<WagonState>(); }
@@ -43,6 +47,50 @@ namespace IronCaravan.Simulation
 
         /// <summary>The detached part is coupled back on the end. <paramref name="other"/> becomes empty.</summary>
         public void Recouple(TrainChain other) => _chain.Concat(other._chain);
+
+        /// <summary>True when bandits can cut behind this wagon: neither side is armored. The driver guards the locomotive.</summary>
+        public static bool IsWeak(DLNode<WagonState> node) =>
+            node.Prev != null && node.Next != null && !node.Value.Armored && !node.Next.Value.Armored;
+
+        /// <summary>The middle weak coupling, or null when every coupling is guarded. O(n).</summary>
+        public DLNode<WagonState> FindWeakCoupling()
+        {
+            int weak = 0;
+            for (var n = _chain.Head; n != null; n = n.Next) if (IsWeak(n)) weak++;
+            if (weak == 0) return null;
+
+            int pick = weak / 2;
+            for (var n = _chain.Head; n != null; n = n.Next)
+                if (IsWeak(n) && pick-- == 0) return n;
+            return null;
+        }
+
+        /// <summary>Swaps a wagon with the one ahead of it. O(1): unlink and insert, nothing shifts.</summary>
+        public bool MoveForward(DLNode<WagonState> node)
+        {
+            var ahead = node?.Prev;
+            if (ahead == null || ahead == _chain.Head) return false; // the locomotive stays in front
+            var state = node.Value;
+            _chain.Remove(node);
+            _chain.InsertBefore(ahead, state);
+            return true;
+        }
+
+        /// <summary>Turntable for the wagons only; the locomotive stays in front. O(n).</summary>
+        public void TurnWagons()
+        {
+            if (_chain.Head == null) return;
+            var wagons = _chain.SplitAfter(_chain.Head);
+            wagons.Reverse();
+            _chain.Concat(wagons);
+        }
+
+        public float TotalCapacity()
+        {
+            float total = 0f;
+            for (var n = _chain.Head; n != null; n = n.Next) total += n.Value.Capacity;
+            return total;
+        }
 
         /// <summary>O(n)</summary>
         public void Turntable() => _chain.Reverse();
@@ -71,6 +119,11 @@ namespace IronCaravan.Simulation
             var wagons = _chain.SplitAfter(head);
             wagons.MergeSort(comparer);
             _chain.Concat(wagons);
+        }
+
+        private sealed class CapacityDescending : IComparer<WagonState>
+        {
+            public int Compare(WagonState x, WagonState y) => y.Capacity.CompareTo(x.Capacity);
         }
     }
 }

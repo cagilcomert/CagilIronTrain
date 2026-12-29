@@ -45,6 +45,24 @@ namespace IronCaravan.Runtime
             _audio.PlayOneShot(SoundKit.Chuff, volume * loud);
         }
 
+        /// <summary>A round, soft-edged puff; without a texture every particle is a flat square.</summary>
+        private static Texture2D SoftPuff()
+        {
+            const int size = 64;
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f) / size * 2f - 1f, dy = (y + 0.5f) / size * 2f - 1f;
+                    float a = Mathf.Clamp01(1f - Mathf.Sqrt(dx * dx + dy * dy));
+                    pixels[y * size + x] = new Color32(255, 255, 255, (byte)(255f * a * a * (3f - 2f * a)));
+                }
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, true) { name = "SmokePuff", wrapMode = TextureWrapMode.Clamp };
+            texture.SetPixels32(pixels);
+            texture.Apply();
+            return texture;
+        }
+
         private ParticleSystem CreateSmoke()
         {
             var go = new GameObject("Smoke");
@@ -85,7 +103,12 @@ namespace IronCaravan.Runtime
             color.color = fade;
 
             var renderer = go.GetComponent<ParticleSystemRenderer>();
-            if (smokeMaterial != null) renderer.sharedMaterial = smokeMaterial;
+            if (smokeMaterial != null)
+            {
+                var material = new Material(smokeMaterial);
+                material.SetTexture("_BaseMap", SoftPuff());
+                renderer.sharedMaterial = material;
+            }
 
             ps.Play();
             return ps;

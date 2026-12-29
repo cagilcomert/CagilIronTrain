@@ -17,4 +17,4 @@ MonoBehaviour:
   kind: 4
   mass: 18
   capacity: 30
-  prefab: {fileID: 4088626144499432247, guid: 7d6bc8d04583bd942900a0d2d5955ae2, type: 3}
+  prefab: {fileID: 1639442464322216522, guid: 7d6bc8d04583bd942900a0d2d5955ae2, type: 3}

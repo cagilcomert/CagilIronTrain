@@ -20,6 +20,7 @@ namespace IronCaravan.Runtime
 
         public float Distance { get; private set; }
         public float Speed { get; private set; }
+        public float FullSpeed => maxSpeed;
         public float MaxSpeed => maxSpeed * SpeedFactor;
         public float Throttle => _throttle;
 
@@ -73,6 +74,9 @@ namespace IronCaravan.Runtime
         }
 
         public void Stop() => Speed = 0f;
+
+        /// <summary>Same place, new distance: used when a switch changes the length of the route.</summary>
+        public void MoveTo(float distance) => Distance = distance;
 
         public void ResetTo(float distance)
         {

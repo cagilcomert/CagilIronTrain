@@ -16,5 +16,5 @@ MonoBehaviour:
   displayName: Armored Box
   kind: 3
   mass: 22
-  capacity: 35
-  prefab: {fileID: 376366760139018167, guid: c2cee26d09dff6d41bbffb173de1fb23, type: 3}
+  capacity: 10
+  prefab: {fileID: 3882433213384213137, guid: c2cee26d09dff6d41bbffb173de1fb23, type: 3}
